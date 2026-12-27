@@ -7,7 +7,7 @@ Stack: Python 3.9+, zero required dependencies.
 ## Commands
 ```bash
 pip install -e ".[dev]"          # Install with dev deps
-python -m pytest tests/ -v       # Run tests (148 tests)
+python -m pytest tests/ -v       # Run tests (155 tests)
 ```
 
 ## Project Structure
@@ -27,8 +27,8 @@ forgetted/
 ```
 
 ## Testing
-- 148 tests. The Hindsight integration test is skipped without `hindsight-client`; the letter-case test is skipped on case-sensitive filesystems
-- Tests named `*_bypasses_guard` pin writes that still persist: `os.open` and descriptors, `io.FileIO`, `Path.touch`, `sqlite3`, subprocesses, handles or `open` references from before the window, other letter cases. `test_rename_into_protected_path` pins renames. README "Limitations" is the full list; keep it in step with these tests
+- 155 tests. The Hindsight integration test is skipped without `hindsight-client`; the letter-case test is skipped on case-sensitive filesystems
+- Tests named `*_bypasses_guard` pin writes that still persist: `os.open` and descriptors, a custom `opener`, `NamedTemporaryFile` with a `.jsonl` suffix, `io.FileIO`, `Path.touch`, creating directories and deleting files, `sqlite3`, subprocesses, handles or `open` references from before the window, `bz2` and `tarfile`, other letter cases. `test_rename_into_protected_path` pins renames. README "Limitations" is the full list; keep it in step with these tests
 - Run full suite before any PR that touches core logic
 
 ## Boundaries

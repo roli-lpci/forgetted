@@ -6,11 +6,15 @@ cleaner edge cases, and session orchestrator edge cases.
 All file operations use /tmp/incognito-test/scratch as scratch space.
 """
 
+import bz2
 import io
 import os
 import shutil
 import sqlite3
 import subprocess
+import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -114,6 +118,55 @@ class TestWriteBypass:
         with ForgetGuard(str(SCRATCH_ROOT)), open(os.open(target, os.O_WRONLY | os.O_CREAT), "w") as f:
             f.write("bypass")
         assert target.exists()
+
+    def test_custom_opener_bypasses_guard(self):
+        """The guard checks the path given to open(), not what the opener opens."""
+        memory = SCRATCH_ROOT / "memory"
+
+        def opener(name, flags):
+            return os.open(memory / name, flags)
+
+        with ForgetGuard(str(SCRATCH_ROOT)), open("via_opener.md", "w", opener=opener) as f:
+            f.write("bypass")
+        assert (memory / "via_opener.md").read_text() == "bypass"
+
+    def test_named_temporary_jsonl_bypasses_guard(self):
+        """NamedTemporaryFile never passes the final .jsonl name to open()."""
+        with ForgetGuard(str(SCRATCH_ROOT)), tempfile.NamedTemporaryFile(
+            "w", dir=SCRATCH_ROOT, suffix=".jsonl", delete=False
+        ) as f:
+            f.write("bypass")
+        assert [p.read_text() for p in SCRATCH_ROOT.glob("*.jsonl")] == ["bypass"]
+
+    def test_bz2_open_bypasses_guard(self):
+        """bz2 took its own reference to open() when it was imported."""
+        target = SCRATCH_ROOT / "memory" / "notes.bz2"
+        with ForgetGuard(str(SCRATCH_ROOT)), bz2.open(target, "wt") as f:
+            f.write("bypass")
+        assert target.exists()
+
+    def test_tarfile_bypasses_guard(self):
+        """tarfile does the same, for writing an archive and for extracting one."""
+        source = SCRATCH_ROOT / "source.txt"
+        source.write_text("bypass")
+        archive = SCRATCH_ROOT / "memory" / "notes.tar"
+        with ForgetGuard(str(SCRATCH_ROOT)):
+            with tarfile.open(archive, "w") as tar:
+                tar.add(source, arcname="extracted.txt")
+            with tarfile.open(archive) as tar:
+                tar.extract("extracted.txt", SCRATCH_ROOT / "memory", filter="data")
+        assert archive.exists()
+        assert (SCRATCH_ROOT / "memory" / "extracted.txt").read_text() == "bypass"
+
+    def test_mkdir_and_delete_bypasses_guard(self):
+        """Changes made without opening a file are not intercepted."""
+        existing = SCRATCH_ROOT / "memory" / "existing.md"
+        existing.write_text("remembered")
+        with ForgetGuard(str(SCRATCH_ROOT)):
+            (SCRATCH_ROOT / "memory" / "new_directory").mkdir()
+            existing.unlink()
+        assert (SCRATCH_ROOT / "memory" / "new_directory").is_dir()
+        assert not existing.exists()
 
     def test_fileio_bypasses_guard(self):
         target = SCRATCH_ROOT / "memory" / "fileio.md"
@@ -221,6 +274,30 @@ class TestWriteBypass:
         with ForgetGuard(str(SCRATCH_ROOT)), pytest.raises(FileNotFoundError):
             shutil.copy(str(source), str(target))
         assert not target.exists()
+
+    def test_temporary_file_then_move_blocked_but_raises(self):
+        """The temporary file is never created, so moving it into place fails."""
+        temporary = SCRATCH_ROOT / "memory" / "notes.tmp"
+        target = SCRATCH_ROOT / "memory" / "notes.md"
+        with ForgetGuard(str(SCRATCH_ROOT)):
+            temporary.write_text("content")
+            with pytest.raises(FileNotFoundError):
+                temporary.replace(target)
+        assert list((SCRATCH_ROOT / "memory").iterdir()) == []
+
+    def test_named_temporary_file_in_protected_directory(self):
+        """Python 3.10+ blocks it and raises on close; Python 3.9 writes through a descriptor."""
+        memory = SCRATCH_ROOT / "memory"
+        with ForgetGuard(str(SCRATCH_ROOT)):
+            temporary = tempfile.NamedTemporaryFile("w", dir=memory)  # noqa: SIM115
+            created = list(memory.iterdir())
+            if sys.version_info >= (3, 10):
+                assert created == []
+                with pytest.raises(TypeError):
+                    temporary.close()
+            else:
+                assert len(created) == 1
+                temporary.close()
 
     def test_symlink_write_resolved_and_blocked(self):
         """Write through a symlink pointing into memory/ — guard resolves it."""
@@ -353,9 +430,8 @@ class TestSessionEdgeCases:
         session.stop()
 
     def test_nested_sessions_lifo_restores_outer_guard(self):
-        """Nested ForgetSessions chain builtins.open: the inner guard saves the
-        outer guard's patched open as its "original", so an inner stop()
-        hands control back to the outer guard rather than the real open."""
+        """Nested ForgetSessions share one dispatcher, so an inner stop() leaves
+        the outer guard active."""
         ws1 = SCRATCH_ROOT / "ws1"
         ws2 = SCRATCH_ROOT / "ws2"
         for ws in (ws1, ws2):

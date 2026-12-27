@@ -4,7 +4,8 @@ forgetted.guard — Write-blocking interceptor for forgetted mode.
 Patches ``builtins.open``, ``io.open`` and ``pathlib.Path.open`` while active so
 writes to protected workspace paths silently vanish. ``Path.write_text`` and
 ``Path.write_bytes`` go through ``Path.open`` and are covered with it. Reads are
-never blocked. ``os.open``, ``io.FileIO`` and other routes that do not use these
+never blocked. Only the path passed to these functions is checked, not what a custom
+``opener`` opens. ``os.open``, ``io.FileIO`` and other routes that do not use these
 functions remain outside this guard's coverage; README.md lists them.
 
 This is the core primitive: "this session can read from memory but cannot

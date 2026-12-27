@@ -24,7 +24,7 @@ A selective memory governance primitive for AI agents. Intercepts an agent's per
 - intercept writes outside the declared workspace path
 - block network calls, API calls, or external agent tool use
 - guarantee erasure of data already written before the window opened
-- protect against writes that do not go through those functions (e.g., `os.open`, `io.FileIO`, renames, C extensions, subprocess); README.md lists them
+- protect against writes that do not go through those functions or that reach another file through a custom `opener` (e.g., `os.open`, `io.FileIO`, renames, deletes, C extensions, subprocess); README.md lists them
 - delete memories that existed before the forgetted window started
 - function as a security boundary — it is a software convenience layer, not a containment primitive
 - support concurrent forgetted sessions from multiple threads on the same workspace

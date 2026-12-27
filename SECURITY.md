@@ -10,17 +10,20 @@ documented in [README.md's Threat Model](README.md#threat-model), it is a
 software convenience layer, not a security or containment boundary: writes
 that take another route to the disk, LLM-provider logs, network telemetry, and
 OS-level forensics are out of scope by design. The routes that still persist are
-`os.open` and anything built on a file descriptor, `io.FileIO`, moving or linking
-a file into place, `os.truncate`, C extensions, subprocesses, files or `open`
-references obtained before the window, and other letter cases of a protected
-name on a case-insensitive filesystem. [README.md's
+`os.open` and anything built on a file descriptor, `open()` with a custom
+`opener` that opens a different file from the path it was given, `io.FileIO`,
+changes made without opening a file (moving, linking, truncating, deleting,
+creating directories), C extensions, subprocesses, files or `open` references
+obtained before the window (the standard library's `bz2` and `tarfile` hold
+one), and other letter cases of a protected name on a case-insensitive
+filesystem. [README.md's
 Limitations](README.md#limitations) gives the details.
 
 ## Reporting a Vulnerability
 
 If you find a way to leak a protected write within the scope above — for
-example, a protected write through `open`, `io.open` or `Path.open` that
-persists, an adapter that fails to restore its prior state on exit, or a
+example, a write that passes a protected path to `open`, `io.open` or
+`Path.open` and persists, an adapter that fails to restore its prior state on exit, or a
 cleanup step that misses a file it should delete — please report it responsibly.
 
 **Do not open a public issue for security-relevant reports.**

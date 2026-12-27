@@ -10,7 +10,9 @@
 - `Mem0Adapter` cleanup now lists up to 1000 memories instead of mem0's default page (100 in 1.x, 20 in 2.x), and logs a warning when the listing is incomplete.
 - `HindsightAdapter` now enters and exits the released client's task-local `suspend_retains()` context manager instead of expecting a `retain_suspended` boolean (#34).
 ### Changed
-- Code that opens a temporary file inside a protected directory and then moves it into place now raises on Python 3.10 and later, because the temporary file is never created. Before, the write was kept.
+- Code that writes a temporary file inside a protected directory with `Path.open`, `Path.write_text`, `Path.write_bytes` or `io.open` and then moves it into place now raises `FileNotFoundError` on every Python version, because the temporary file is never created. In 0.3.0 the write was kept. The builtin `open` already behaved this way.
+- On Python 3.10 and later, `tempfile.NamedTemporaryFile` in a protected directory no longer creates a file. With the default `delete=True` it now raises `TypeError` when it closes, even if nothing is moved. With `delete=False`, moving the file afterwards raises `TypeError`. On Python 3.9 it still writes the file.
+- Code that uses `tempfile.mkstemp` is not affected: it does not raise, and its file is still kept.
 - Test on Python 3.13 and 3.14 as well.
 - README, SECURITY and AGENTS list the write routes that still bypass the guard. Project links point to the current repository.
 

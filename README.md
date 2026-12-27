@@ -235,7 +235,7 @@ Like git: you branch, but you never merge back. The conversation exists in conte
 
 ## Tested
 
-148 tests, including an adversarial suite:
+155 tests, including an adversarial suite:
 - ✅ Write blocking via `open`, `io.open`, `Path.open` and `Path.write_text`/`write_bytes` (modes `w`/`a`/`x`/`wb`/`r+`, symlinks resolved, binary)
 - ✅ Trigger detection (no false positive on "I'm so forgetful today", etc.)
 - ✅ Adapter error isolation (one failing adapter doesn't break others)
@@ -248,26 +248,28 @@ The write routes that still persist are listed under [Limitations](#limitations)
 
 **What forgetted blocks:** Writes that go through `open`, `io.open` or `Path.open` (which includes `Path.write_text` and `Path.write_bytes`) to protected workspace paths (`memory/`, `DELIVERABLES.md`, `*.jsonl`), plus mem0 `add`/`update` when the Mem0Adapter is registered.
 
-**What forgetted does NOT block:** LLM API provider logs, network telemetry, OS-level forensics, and writes that take another route to the disk (see [Limitations](#limitations)). It is a convenience layer for agent-controlled persistence, not a security or containment boundary.
+**What forgetted does NOT block:** LLM API provider logs, network telemetry, OS-level forensics, and writes that take another route to the disk or change files without opening them (see [Limitations](#limitations)). It is a convenience layer for agent-controlled persistence, not a security or containment boundary.
 
-**What you can rely on, within that scope:** writes routed through those functions to protected paths are intercepted and return no-op handles, so a normal read of the agent's memory and logs afterward does not surface what happened inside the window. This is enforcement by effect (no-op handles + post-window cleanup), not a prompt instruction.
+**What you can rely on, within that scope:** writes that pass a protected path to those functions are intercepted and return no-op handles, so a normal read of the agent's memory and logs afterward does not surface what happened inside the window. This is enforcement by effect (no-op handles + post-window cleanup), not a prompt instruction.
 
 ## Limitations
 
 forgetted is a software convenience layer, not a security boundary. Grounded in the code and the [adversarial tests](tests/test_adversarial.py), it does **not**:
 
-- **Catch writes that do not go through `open`, `io.open` or `Path.open`.** Each of these still persists:
+- **Catch writes that do not pass a protected path to `open`, `io.open` or `Path.open`.** Each of these still takes effect:
   - `os.open`, and `open()` or `os.fdopen()` on a file descriptor. This includes `Path.touch` (creates an empty file), `tempfile.mkstemp`, and `tempfile.NamedTemporaryFile` on Python 3.9.
+  - `open()` with a custom `opener` that opens a different file from the path it was given, for example one that uses `dir_fd`. Only the path is checked. On Python 3.10 and later this includes `tempfile.NamedTemporaryFile(dir=workspace, suffix=".jsonl")`: the `.jsonl` file is written.
   - `io.FileIO`.
-  - Moving, renaming or linking a file into a protected path (`os.replace`, `Path.rename`, `shutil.move`, `os.link`), and `os.truncate`.
+  - Changes made without opening a file: moving, renaming or linking into a protected path (`os.replace`, `Path.rename`, `shutil.move`, `os.link`, `os.symlink`), `os.truncate`, creating directories, and deleting files.
   - C extensions such as `sqlite3`, and subprocesses.
-  - Anything opened before the window: a file handle that is already open (for example a `logging.FileHandler`), or a reference to `open` taken earlier (for example `from io import open`).
+  - A file handle opened before the window, for example by a `logging.FileHandler`.
+  - A reference to `open` taken before the window, for example by `from io import open`. The standard library's `bz2` and `tarfile` hold one, so `bz2.open`, writing a plain or bz2 tar archive, and extracting any tar archive into a protected path all persist.
 - **Match other letter cases.** On a case-insensitive filesystem (the macOS and Windows default), `MEMORY/notes.md` reaches the same file as `memory/notes.md` but is not recognized as protected.
 - **Erase data written before the window opened.** It governs writes during the window only; pre-existing memory is untouched.
 - **Block reads.** By design — the agent keeps full read context.
 - **Intercept writes outside the declared workspace path.**
 - **Block network calls, API calls, or external tool use.**
-- **Keep every helper from raising.** A blocked write creates no file, so code that then acts on that file fails, for example `shutil.copy` into `memory/`.
+- **Keep every helper from raising.** A blocked write creates no file, so code that then acts on that file fails. Examples are `shutil.copy` into `memory/`, writing a temporary file in `memory/` with `open` or `Path.write_text` and then renaming it, and, on Python 3.10 and later, `tempfile.NamedTemporaryFile(dir="memory")`, which raises `TypeError` when it closes.
 - **Defend against an adversary inspecting LLM-provider logs, network traffic, or raw disk forensics.**
 
 For the full machine-readable behavior contract, see [`INTENT.md`](INTENT.md).

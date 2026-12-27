@@ -38,7 +38,7 @@ pip install -e ".[dev]"
 pytest tests/ -v
 ```
 
-148 tests. Test files:
+155 tests. Test files:
 - `test_forgetted.py` — core module tests (triggers, guard, checkpoint, cleaner)
 - `test_session.py` — ForgetSession orchestrator tests
 - `test_adapters.py` — FileWriteAdapter, Mem0Adapter, HindsightAdapter and CrewAIAdapter tests (fake objects, no framework installed)
@@ -49,10 +49,11 @@ pytest tests/ -v
 
 Each of these is asserted as a bypass:
 - `os.open()`, and `open()` on a file descriptor; `Path.touch()`
+- `open()` with a custom `opener`, including `NamedTemporaryFile` with a `.jsonl` suffix
 - `io.FileIO`
-- `rename()` into protected paths
+- `rename()` into protected paths; creating directories; deleting files
 - C extensions such as `sqlite3`; `subprocess` / shell commands
-- File handles or `open` references obtained before the window
+- File handles or `open` references obtained before the window (`bz2` and `tarfile` hold one)
 - Other letter cases of a protected name on a case-insensitive filesystem
 
 README.md "Limitations" is the full list. All active guards share one dispatcher per
