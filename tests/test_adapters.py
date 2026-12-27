@@ -161,6 +161,72 @@ class TestMem0Adapter:
 
         assert [call.args[0] for call in mock_memory.delete.call_args_list] == ["new-offset", "new-z"]
 
+    @staticmethod
+    def _memory_with_get_all(get_all):
+        now = datetime.now(timezone.utc)
+        stored = [{"id": f"old-{n}", "created_at": (now - timedelta(days=1)).isoformat()} for n in range(150)]
+        stored.append({"id": "leaked", "created_at": (now + timedelta(seconds=1)).isoformat()})
+        deleted = []
+        memory = SimpleNamespace(add=lambda *a, **k: None, update=lambda *a, **k: None, delete=deleted.append)
+        memory.get_all = get_all(stored)
+        return memory, deleted
+
+    # Signatures copied from mem0ai 1.0.11 and 2.2.1.
+    @staticmethod
+    def _mem0_v1(stored):
+        def get_all(*, user_id=None, agent_id=None, run_id=None, filters=None, limit=100):
+            assert user_id == "roli"
+            return {"results": stored[:limit]}
+
+        return get_all
+
+    @staticmethod
+    def _mem0_v2(stored):
+        def get_all(*, filters=None, top_k=20, show_expired=False, **kwargs):
+            if "user_id" in kwargs:
+                raise ValueError("Top-level entity parameters are not supported in get_all().")
+            assert filters == {"user_id": "roli"}
+            return {"results": stored[:top_k]}
+
+        return get_all
+
+    @staticmethod
+    def _mem0_v1_client(stored):
+        def get_all(**kwargs):
+            assert kwargs == {"user_id": "roli"}
+            return {"results": stored}
+
+        return get_all
+
+    @staticmethod
+    def _mem0_v2_client(stored):
+        def get_all(options=None, **kwargs):
+            assert options is None and kwargs == {"filters": {"user_id": "roli"}}
+            return {"results": stored, "next": None}
+
+        return get_all
+
+    @pytest.mark.parametrize("version", ["_mem0_v1", "_mem0_v2", "_mem0_v1_client", "_mem0_v2_client"])
+    def test_cleanup_removes_leak_with_each_mem0_signature(self, version):
+        """A write that skipped add() is removed, even past mem0's default page size."""
+        from forgetted.adapters.mem0 import Mem0Adapter
+
+        memory, deleted = self._memory_with_get_all(getattr(self, version))
+        with ForgetSession(str(SCRATCH_ROOT), adapters=[Mem0Adapter(memory, user_id="roli")]):
+            pass
+        assert deleted == ["leaked"]
+
+    def test_cleanup_warns_when_listing_is_incomplete(self, caplog):
+        from forgetted.adapters.mem0 import Mem0Adapter
+
+        mock_memory = self._make_mock_memory()
+        mock_memory.get_all.return_value = {"results": [], "next": "page-2"}
+        adapter = Mem0Adapter(mock_memory)
+        adapter.disable()
+        adapter.enable()
+        adapter.cleanup()
+        assert "only part of the stored memories" in caplog.text
+
     def test_cleanup_keeps_support_for_epoch_timestamps(self):
         from forgetted.adapters.mem0 import Mem0Adapter
 

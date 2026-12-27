@@ -6,10 +6,10 @@
   <p align="center">
     <a href="https://pypi.org/project/forgetted/"><img src="https://img.shields.io/pypi/v/forgetted" alt="PyPI"></a>
     <a href="https://pypi.org/project/forgetted/"><img src="https://img.shields.io/pypi/dm/forgetted" alt="Downloads"></a>
-    <a href="https://github.com/hermes-labs-ai/forgetted"><img src="https://img.shields.io/github/stars/hermes-labs-ai/forgetted" alt="Stars"></a>
-    <a href="https://github.com/hermes-labs-ai/forgetted/blob/main/LICENSE"><img src="https://img.shields.io/pypi/l/forgetted" alt="License"></a>
+    <a href="https://github.com/roli-lpci/forgetted"><img src="https://img.shields.io/github/stars/roli-lpci/forgetted" alt="Stars"></a>
+    <a href="https://github.com/roli-lpci/forgetted/blob/main/LICENSE"><img src="https://img.shields.io/pypi/l/forgetted" alt="License"></a>
     <a href="https://pypi.org/project/forgetted/"><img src="https://img.shields.io/pypi/pyversions/forgetted" alt="Python"></a>
-    <a href="https://github.com/hermes-labs-ai/forgetted/actions/workflows/ci.yml"><img src="https://github.com/hermes-labs-ai/forgetted/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/roli-lpci/forgetted/actions/workflows/ci.yml"><img src="https://github.com/roli-lpci/forgetted/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   </p>
 </div>
 
@@ -17,7 +17,7 @@
 
 **Your AI agent remembers everything. Now it doesn't have to.**
 
-**forgetted** is a small Python library that gives AI agents selective memory governance: inside a context-managed window the agent keeps full read access but its writes to memory files, session logs, deliverables, and (optionally) a vector store silently vanish and are cleaned up on exit. One `with` block, and your agent keeps full context but persists nothing.
+**forgetted** is a small Python library that gives AI agents selective memory governance: inside a context-managed window the agent keeps full read access but its writes to memory files, session logs, deliverables, and (optionally) a vector store silently vanish and are cleaned up on exit. One `with` block, and your agent keeps full context while its ordinary writes to those places are dropped. [Limitations](#limitations) lists the writes it cannot catch.
 
 > Traditional incognito is all-or-nothing: no past, no future, fully isolated.
 > **forgetted** keeps full read continuity while making the write side non-persistent for the duration of a window.
@@ -27,7 +27,8 @@ from forgetted import ForgetSession
 
 with ForgetSession("/path/to/workspace"):
     agent.chat("this conversation never happened")
-# ↑ Writes through `builtins.open` to protected workspace paths do not persist.
+# ↑ Writes through `open()`, `io.open()` and `Path.open()` to protected workspace
+#    paths do not persist. See Limitations for the routes that still do.
 #    Add an adapter for mem0 or another persistence layer; reads still work.
 ```
 
@@ -89,7 +90,7 @@ session = ForgetSession(
     adapters=[Mem0Adapter(memory_instance, user_id="roli")],
 )
 session.start(checkpoint_summary="Discussing API design")
-# ... conversation happens with full context, zero persistence ...
+# ... conversation happens with full context, covered writes are dropped ...
 session.stop()  # re-enables all layers, cleans up
 ```
 
@@ -111,7 +112,7 @@ session = ForgetSession(
     ],
 )
 session.start()
-# ... conversation happens with full context, zero persistence ...
+# ... conversation happens with full context, covered writes are dropped ...
 session.stop()  # restores each layer's prior setting
 ```
 
@@ -143,8 +144,8 @@ if is_forget_trigger(user_message):  # "/forget", "off the record", etc.
 
 | Layer | How | Status |
 |---|---|---|
-| Memory files (`memory/*.md`) | `builtins.open` patch | ✅ Blocked |
-| Deliverables / audit logs | `builtins.open` patch | ✅ Blocked |
+| Memory files (`memory/*.md`) | `open` / `io.open` / `Path.open` patch | ✅ Blocked |
+| Deliverables / audit logs | `open` / `io.open` / `Path.open` patch | ✅ Blocked |
 | Session logs (`*.jsonl`) | Blocked + deleted on exit | ✅ Blocked |
 | mem0 / semantic memory | Method patch on `add`/`update` | ✅ Blocked |
 | Hindsight | Task-local `suspend_retains()` context manager | ✅ Available in `hindsight-client` 0.10.1+ |
@@ -155,9 +156,9 @@ if is_forget_trigger(user_message):  # "/forget", "off the record", etc.
 
 **forgetted** uses a layered defense:
 
-1. **`FileWriteAdapter`** (always on) — patches `builtins.open` to intercept writes to protected paths. Returns no-op file handles instead of raising — agent code doesn't crash, writes just vanish.
+1. **`FileWriteAdapter`** (always on) — patches `builtins.open`, `io.open` and `Path.open` to intercept writes to protected paths. Returns no-op file handles instead of raising — agent code doesn't crash, writes just vanish.
 
-2. **`Mem0Adapter`** (opt-in) — patches `memory.add()` and `memory.update()` during the window. Post-window cleanup deletes any memories that leaked through.
+2. **`Mem0Adapter`** (opt-in) — patches `memory.add()` and `memory.update()` during the window. Post-window cleanup deletes memories created during the window that got past those two methods. It checks up to 1000 stored memories for the given `user_id` and logs a warning if there are more. Tested with mem0ai 1.0.11 and 2.2.1.
 
 3. **`HindsightAdapter`** / **`CrewAIAdapter`** (opt-in) — enter the client's task-local `suspend_retains()` scope or set CrewAI's `read_only` flag for the window, then exit the scope or restore the flag. No patching or cleanup sweep is needed.
 
@@ -234,38 +235,44 @@ Like git: you branch, but you never merge back. The conversation exists in conte
 
 ## Tested
 
-116 tests (114 pass, 1 skipped, 1 xfail) including an adversarial suite:
-- ✅ Write blocking via `builtins.open` (modes `w`/`a`/`x`/`wb`/`r+`, symlinks resolved, binary)
+148 tests, including an adversarial suite:
+- ✅ Write blocking via `open`, `io.open`, `Path.open` and `Path.write_text`/`write_bytes` (modes `w`/`a`/`x`/`wb`/`r+`, symlinks resolved, binary)
 - ✅ Trigger detection (no false positive on "I'm so forgetful today", etc.)
 - ✅ Adapter error isolation (one failing adapter doesn't break others)
 - ✅ Exception safety (cleanup runs even if the conversation crashes)
 - ✅ Idempotency (double-start, stop-before-start, double-stop all safe)
 
-`Path.write_text`/`write_bytes` to protected paths are blocked. Known bypasses (writes that go through neither `builtins.open` nor those pathlib helpers, such as `os.open`) are pinned by [adversarial tests](tests/test_adversarial.py) rather than hidden. See [Limitations](#limitations) below.
+The write routes that still persist are listed under [Limitations](#limitations), and the main ones are pinned by [adversarial tests](tests/test_adversarial.py).
 
 ## Threat Model
 
-**What forgetted blocks:** Writes that go through `builtins.open` to protected workspace paths (`memory/`, `DELIVERABLES.md`, `*.jsonl`), plus mem0 `add`/`update` when the Mem0Adapter is registered.
+**What forgetted blocks:** Writes that go through `open`, `io.open` or `Path.open` (which includes `Path.write_text` and `Path.write_bytes`) to protected workspace paths (`memory/`, `DELIVERABLES.md`, `*.jsonl`), plus mem0 `add`/`update` when the Mem0Adapter is registered.
 
-**What forgetted does NOT block:** LLM API provider logs, network telemetry, OS-level forensics, and writes that bypass `builtins.open` (see [Limitations](#limitations)). It is a convenience layer for agent-controlled persistence, not a security or containment boundary.
+**What forgetted does NOT block:** LLM API provider logs, network telemetry, OS-level forensics, and writes that take another route to the disk (see [Limitations](#limitations)). It is a convenience layer for agent-controlled persistence, not a security or containment boundary.
 
-**What you can rely on, within that scope:** writes routed through `builtins.open` to protected paths are intercepted and return no-op handles, so a normal read of the agent's memory and logs afterward does not surface what happened inside the window. This is enforcement by effect (no-op handles + post-window cleanup), not a prompt instruction.
+**What you can rely on, within that scope:** writes routed through those functions to protected paths are intercepted and return no-op handles, so a normal read of the agent's memory and logs afterward does not surface what happened inside the window. This is enforcement by effect (no-op handles + post-window cleanup), not a prompt instruction.
 
 ## Limitations
 
-forgetted is a software convenience layer, not a security boundary. Grounded in the code and the [xfail test suite](tests/test_adversarial.py), it does **not**:
+forgetted is a software convenience layer, not a security boundary. Grounded in the code and the [adversarial tests](tests/test_adversarial.py), it does **not**:
 
-- **Catch writes that bypass `builtins.open`.** `os.open`, C-extension writes, and subprocesses write directly and are not intercepted (`os.open` is pinned as a known bypass in the adversarial tests; `Path.write_text`/`write_bytes` to protected paths are blocked).
+- **Catch writes that do not go through `open`, `io.open` or `Path.open`.** Each of these still persists:
+  - `os.open`, and `open()` or `os.fdopen()` on a file descriptor. This includes `Path.touch` (creates an empty file), `tempfile.mkstemp`, and `tempfile.NamedTemporaryFile` on Python 3.9.
+  - `io.FileIO`.
+  - Moving, renaming or linking a file into a protected path (`os.replace`, `Path.rename`, `shutil.move`, `os.link`), and `os.truncate`.
+  - C extensions such as `sqlite3`, and subprocesses.
+  - Anything opened before the window: a file handle that is already open (for example a `logging.FileHandler`), or a reference to `open` taken earlier (for example `from io import open`).
+- **Match other letter cases.** On a case-insensitive filesystem (the macOS and Windows default), `MEMORY/notes.md` reaches the same file as `memory/notes.md` but is not recognized as protected.
 - **Erase data written before the window opened.** It governs writes during the window only; pre-existing memory is untouched.
 - **Block reads.** By design — the agent keeps full read context.
 - **Intercept writes outside the declared workspace path.**
 - **Block network calls, API calls, or external tool use.**
-- **Support overlapping forgetted sessions stopped out of order.** Properly nested (LIFO) sessions work, but stopping an outer session before an inner one restores the real `open` underneath the still-active inner window (xfail test).
+- **Keep every helper from raising.** A blocked write creates no file, so code that then acts on that file fails, for example `shutil.copy` into `memory/`.
 - **Defend against an adversary inspecting LLM-provider logs, network traffic, or raw disk forensics.**
 
 For the full machine-readable behavior contract, see [`INTENT.md`](INTENT.md).
 
-If forgetted is useful to you, please [star the repo](https://github.com/hermes-labs-ai/forgetted) — it helps others find it.
+If forgetted is useful to you, please [star the repo](https://github.com/roli-lpci/forgetted) — it helps others find it.
 
 ## More from Hermes Labs
 - [lintlang](https://github.com/hermes-labs-ai/lintlang) — Static analysis for AI agent tool descriptions and workflows.

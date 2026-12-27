@@ -7,7 +7,7 @@ Stack: Python 3.9+, zero required dependencies.
 ## Commands
 ```bash
 pip install -e ".[dev]"          # Install with dev deps
-python -m pytest tests/ -v       # Run tests (116 tests: 113 pass, 3 xfail)
+python -m pytest tests/ -v       # Run tests (148 tests)
 ```
 
 ## Project Structure
@@ -15,7 +15,7 @@ python -m pytest tests/ -v       # Run tests (116 tests: 113 pass, 3 xfail)
 forgetted/
   __init__.py      — Package exports, version
   trigger.py       — Detect forgetted activation in user messages
-  guard.py         — ForgetGuard (builtins.open monkey-patch)
+  guard.py         — ForgetGuard (patches builtins.open, io.open and Path.open)
   checkpoint.py    — Save/load resumption files
   cleaner.py       — Find and delete session logs
   session.py       — ForgetSession orchestrator
@@ -23,11 +23,12 @@ forgetted/
     base.py        — PersistenceAdapter ABC
     file_write.py  — Wraps ForgetGuard as adapter
     mem0.py        — mem0 semantic memory adapter
-    native.py      — HindsightAdapter / CrewAIAdapter (framework-native read-only flags)
+    native.py      — HindsightAdapter / CrewAIAdapter (framework-native read-only switches)
 ```
 
 ## Testing
-- 116 tests (113 pass, 3 xfail) — the xfail cases document known bypass paths (Path.write_text/write_bytes, out-of-order stop of overlapping sessions)
+- 148 tests. The Hindsight integration test is skipped without `hindsight-client`; the letter-case test is skipped on case-sensitive filesystems
+- Tests named `*_bypasses_guard` pin writes that still persist: `os.open` and descriptors, `io.FileIO`, `Path.touch`, `sqlite3`, subprocesses, handles or `open` references from before the window, other letter cases. `test_rename_into_protected_path` pins renames. README "Limitations" is the full list; keep it in step with these tests
 - Run full suite before any PR that touches core logic
 
 ## Boundaries

@@ -2,21 +2,26 @@
 
 ## Scope
 
-forgetted intercepts writes made through `builtins.open` to protected
-workspace paths, and (with the `Mem0Adapter` registered) `mem0`
+forgetted intercepts writes made through `open`, `io.open` and `Path.open`
+(which includes `Path.write_text` and `Path.write_bytes`) to protected workspace
+paths, and (with the `Mem0Adapter` registered) `mem0`
 `add`/`update` calls, for the duration of a `ForgetSession` window. As
 documented in [README.md's Threat Model](README.md#threat-model), it is a
 software convenience layer, not a security or containment boundary: writes
-that bypass `builtins.open` (`Path.write_text`, `Path.write_bytes`,
-`os.open`, C-extension writes, subprocesses), LLM-provider logs, network
-telemetry, and OS-level forensics are out of scope by design.
+that take another route to the disk, LLM-provider logs, network telemetry, and
+OS-level forensics are out of scope by design. The routes that still persist are
+`os.open` and anything built on a file descriptor, `io.FileIO`, moving or linking
+a file into place, `os.truncate`, C extensions, subprocesses, files or `open`
+references obtained before the window, and other letter cases of a protected
+name on a case-insensitive filesystem. [README.md's
+Limitations](README.md#limitations) gives the details.
 
 ## Reporting a Vulnerability
 
 If you find a way to leak a protected write within the scope above — for
-example, a bypass of the `builtins.open` guard, an adapter that fails to
-restore its prior state on exit, or a cleanup step that misses a file it
-should delete — please report it responsibly.
+example, a protected write through `open`, `io.open` or `Path.open` that
+persists, an adapter that fails to restore its prior state on exit, or a
+cleanup step that misses a file it should delete — please report it responsibly.
 
 **Do not open a public issue for security-relevant reports.**
 

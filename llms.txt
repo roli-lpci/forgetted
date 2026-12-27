@@ -2,10 +2,10 @@
 
 > Selective memory governance for AI agents. Branch the conversation timeline — keep context, block persistence.
 
-forgetted gives AI agents an "incognito mode." During a forgetted window, the agent has full context but writes nothing to memory files, session logs, vector DBs, or deliverables. When the window closes, everything is cleaned up as if it never happened.
+forgetted gives AI agents an "incognito mode." During a forgetted window, the agent has full context while its ordinary Python writes to memory files, session logs and deliverables are dropped. Vector stores need an adapter. When the window closes, adapters clean up and the session log is removed if configured.
 
 Key properties:
-- builtins.open monkey-patch catches writes from any Python layer
+- Patches on open, io.open and Path.open catch ordinary Python writes to protected paths
 - Adapter pattern for extensibility (file writes, mem0, Hindsight, CrewAI, custom)
 - No-op returns instead of raising — agent code doesn't crash
 - Idempotent: double-start, stop-before-start, double-stop are safe
@@ -18,14 +18,14 @@ Stack: Python 3.9+, zero required dependencies. Optional mem0, Hindsight and Cre
 
 ## Code
 - [Session](forgetted/session.py): ForgetSession orchestrator (main entry point)
-- [Guard](forgetted/guard.py): ForgetGuard — builtins.open monkey-patch
+- [Guard](forgetted/guard.py): ForgetGuard, patches builtins.open, io.open and Path.open
 - [Trigger](forgetted/trigger.py): Detect forgetted activation in user messages
 - [Checkpoint](forgetted/checkpoint.py): Save/load resumption files
 - [Cleaner](forgetted/cleaner.py): Find and delete session logs
 - [Adapters](forgetted/adapters/): PersistenceAdapter ABC + file_write, mem0, and native (Hindsight/CrewAI) adapters
 
 ## Testing
-- 116 tests (114 pass, 1 skipped, 1 xfail) covering triggers, guard, checkpoint, cleaner, session, adapters, and adversarial vectors. Path.write_text / Path.write_bytes to protected paths are blocked; os.open writes are a tested known bypass; the one xfail documents that overlapping sessions stopped out of order break the guard chain.
+- 148 tests covering triggers, guard, checkpoint, cleaner, session, adapters, and adversarial vectors. Writes to protected paths through open, io.open, Path.open and Path.write_text / Path.write_bytes are blocked. os.open, io.FileIO, renames, C extensions and subprocesses are not; README Limitations has the full list.
 
 ## Optional
 - [License](LICENSE): Apache 2.0

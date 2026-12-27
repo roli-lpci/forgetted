@@ -6,8 +6,10 @@ cleaner edge cases, and session orchestrator edge cases.
 All file operations use /tmp/incognito-test/scratch as scratch space.
 """
 
+import io
 import os
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -63,6 +65,99 @@ class TestWriteBypass:
             bytes_target.write_bytes(b"ordinary bytes")
         assert text_target.read_text() == "ordinary text"
         assert bytes_target.read_bytes() == b"ordinary bytes"
+
+    @pytest.mark.parametrize("mode", ["w", "a", "x", "r+", "wb", "ab"])
+    @pytest.mark.parametrize(
+        "opener",
+        [
+            pytest.param(lambda path, mode: path.open(mode), id="Path.open"),
+            pytest.param(lambda path, mode: io.open(path, mode), id="io.open"),  # noqa: SIM115, UP020
+            pytest.param(lambda path, mode: open(os.fsencode(path), mode), id="open-bytes-path"),  # noqa: SIM115
+        ],
+    )
+    def test_open_variants_blocked(self, opener, mode):
+        """Every spelling of open() is blocked for protected paths, in every write mode."""
+        target = SCRATCH_ROOT / "memory" / "variant.md"
+        if mode == "r+":
+            target.write_text("original")
+        guard = ForgetGuard(str(SCRATCH_ROOT))
+        with guard, opener(target, mode) as f:
+            f.write(b"secret" if "b" in mode else "secret")
+        assert guard.blocked_count == 1
+        if mode == "r+":
+            assert target.read_text() == "original"
+        else:
+            assert not target.exists()
+
+    def test_open_variants_still_read_and_write_elsewhere(self):
+        """Reads of protected files and writes to ordinary files are untouched."""
+        protected = SCRATCH_ROOT / "memory" / "existing.md"
+        protected.write_text("remembered")
+        ordinary = SCRATCH_ROOT / "ordinary.txt"
+        with ForgetGuard(str(SCRATCH_ROOT)):
+            with protected.open() as f:
+                assert f.read() == "remembered"
+            with io.open(protected) as f:  # noqa: UP020
+                assert f.read() == "remembered"
+            with ordinary.open("w") as f:
+                f.write("one")
+            with io.open(ordinary, "a") as f:  # noqa: UP020
+                f.write(" two")
+        assert ordinary.read_text() == "one two"
+
+    # The tests below pin the bypasses listed under "Limitations" in README.md.
+    # If one starts failing, the guard has improved: update that list too.
+
+    def test_file_descriptor_bypasses_guard(self):
+        """open() on a descriptor from os.open() has no path to check."""
+        target = SCRATCH_ROOT / "memory" / "descriptor.md"
+        with ForgetGuard(str(SCRATCH_ROOT)), open(os.open(target, os.O_WRONLY | os.O_CREAT), "w") as f:
+            f.write("bypass")
+        assert target.exists()
+
+    def test_fileio_bypasses_guard(self):
+        target = SCRATCH_ROOT / "memory" / "fileio.md"
+        with ForgetGuard(str(SCRATCH_ROOT)), io.FileIO(str(target), "w") as f:
+            f.write(b"bypass")
+        assert target.exists()
+
+    def test_touch_bypasses_guard(self):
+        """Path.touch() creates an empty file through os.open()."""
+        target = SCRATCH_ROOT / "memory" / "touched.md"
+        with ForgetGuard(str(SCRATCH_ROOT)):
+            target.touch()
+        assert target.exists()
+
+    def test_c_extension_bypasses_guard(self):
+        target = SCRATCH_ROOT / "memory" / "store.db"
+        with ForgetGuard(str(SCRATCH_ROOT)):
+            db = sqlite3.connect(str(target))
+            db.execute("create table t (a)")
+            db.commit()
+            db.close()
+        assert target.stat().st_size > 0
+
+    def test_handle_opened_before_window_bypasses_guard(self):
+        target = SCRATCH_ROOT / "memory" / "already_open.md"
+        with open(target, "w") as f, ForgetGuard(str(SCRATCH_ROOT)):
+            f.write("bypass")
+        assert target.read_text() == "bypass"
+
+    def test_open_reference_taken_before_window_bypasses_guard(self):
+        """The same applies to modules that ran ``from io import open`` earlier."""
+        target = SCRATCH_ROOT / "memory" / "captured.md"
+        captured_open = open
+        with ForgetGuard(str(SCRATCH_ROOT)), captured_open(target, "w") as f:
+            f.write("bypass")
+        assert target.exists()
+
+    def test_other_letter_case_bypasses_guard(self):
+        """On a case-insensitive filesystem MEMORY/ is memory/, but is not matched."""
+        if not (SCRATCH_ROOT / "MEMORY").exists():
+            pytest.skip("case-sensitive filesystem")
+        with ForgetGuard(str(SCRATCH_ROOT)), open(SCRATCH_ROOT / "MEMORY" / "case.md", "w") as f:
+            f.write("bypass")
+        assert (SCRATCH_ROOT / "memory" / "case.md").exists()
 
     def test_os_open_bypasses_guard(self):
         """os.open() + os.write() uses file descriptors — known bypass."""
@@ -293,38 +388,41 @@ class TestSessionEdgeCases:
 
         assert not target.exists(), "s1 guard must survive s2 stop (LIFO)"
 
-    def test_overlapping_sessions_out_of_order_stop_breaks_guard(self):
-        """Stopping the OUTER session first (non-LIFO) is a known limitation:
-        the outer guard restores the real open while the inner guard is still
-        active, so the inner window silently stops blocking."""
+    def test_overlapping_sessions_out_of_order_stop_keeps_guard(self):
+        """Stopping the OUTER session first must leave the inner one blocking,
+        and the last stop must hand back a working open()."""
         import builtins
         real_open = builtins.open
         s1 = ForgetSession(str(SCRATCH_ROOT))
         s2 = ForgetSession(str(SCRATCH_ROOT))
         target = SCRATCH_ROOT / "memory" / "out_of_order.md"
+        s1.start()
+        s2.start()
+        s1.stop()
         try:
-            s1.start()
-            s2.start()
-            s1.stop()  # non-LIFO: restores real open underneath s2
             with open(target, "w") as f:
                 f.write("after s1 stopped")
-            leaked = target.exists()
-            s2.stop()
         finally:
+            s2.stop()
+            restored = builtins.open is real_open
             builtins.open = real_open  # never leave a stale guard behind for other tests
-        if leaked:
-            pytest.xfail("KNOWN: out-of-order stop of overlapping sessions breaks the guard chain")
+        assert not target.exists()
+        assert restored
 
     def test_guard_restored_after_stop(self):
         """Open and pathlib methods must all be restored after stop."""
         import builtins
         original = builtins.open
+        original_io_open = io.open
+        original_path_open = Path.open
         original_write_text = Path.write_text
         original_write_bytes = Path.write_bytes
         guard = ForgetGuard(str(SCRATCH_ROOT))
         guard.start()
         guard.stop()
         assert builtins.open is original
+        assert io.open is original_io_open
+        assert Path.open is original_path_open
         assert Path.write_text is original_write_text
         assert Path.write_bytes is original_write_bytes
 

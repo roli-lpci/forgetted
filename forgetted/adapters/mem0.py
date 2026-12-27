@@ -8,6 +8,7 @@ any memories added during the window (by timestamp comparison).
 Requires: ``pip install mem0ai`` (optional dependency).
 """
 
+import inspect
 import logging
 import time
 from datetime import datetime
@@ -16,6 +17,10 @@ from typing import Any, Optional
 from .base import PersistenceAdapter
 
 logger = logging.getLogger(__name__)
+
+# mem0 lists 20 (2.x) or 100 (1.x) memories unless told otherwise, in no
+# particular order, so leaked ones can fall outside the default listing.
+_CLEANUP_LIMIT = 1000
 
 
 def _created_at_epoch(value: Any) -> Optional[float]:
@@ -120,12 +125,14 @@ class Mem0Adapter(PersistenceAdapter):
 
         try:
             # mem0's get_all returns memories with metadata including created_at
-            all_memories = self._memory.get_all(user_id=self._user_id)
+            all_memories = self._list_memories()
             if not all_memories:
                 return
 
             # Handle both dict and list response formats
             memories = all_memories if isinstance(all_memories, list) else all_memories.get("results", [])
+            if len(memories) >= _CLEANUP_LIMIT or (isinstance(all_memories, dict) and all_memories.get("next")):
+                logger.warning("🫥 mem0 cleanup saw only part of the stored memories; leaked ones may remain")
             deleted = 0
             for mem in memories:
                 created = _created_at_epoch(mem.get("created_at"))
@@ -142,3 +149,21 @@ class Mem0Adapter(PersistenceAdapter):
             logger.warning("🫥 mem0 cleanup failed (non-fatal): %s", exc)
         finally:
             self._window_start = 0
+
+    def _list_memories(self) -> Any:
+        """Call ``get_all`` in the form the installed mem0 version accepts.
+
+        mem0 2.x takes the user ID inside ``filters`` and rejects a top-level
+        ``user_id``; 1.x takes ``user_id`` directly.
+        """
+        get_all = self._memory.get_all
+        try:
+            params = inspect.signature(get_all).parameters
+        except (TypeError, ValueError):
+            params = {}
+
+        limits = {name: _CLEANUP_LIMIT for name in ("top_k", "limit") if name in params}
+        # ``options`` marks the 2.x hosted client, which takes filters as a keyword.
+        if "user_id" not in params and ("filters" in params or "options" in params):
+            return get_all(filters={"user_id": self._user_id}, **limits)
+        return get_all(user_id=self._user_id, **limits)

@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-version: "0.3.0"
+version: "0.3.1"
 message: "If you use this software, please cite it as below."
 title: "forgetted: mid-conversation incognito mode for AI agents"
 abstract: >-
@@ -15,7 +15,7 @@ authors:
     orcid: "https://orcid.org/0009-0005-4896-1112"
     affiliation: "Hermes Labs"
 license: Apache-2.0
-repository-code: "https://github.com/hermes-labs-ai/forgetted"
+repository-code: "https://github.com/roli-lpci/forgetted"
 keywords:
   - "AI reliability"
   - "LLM reliability"
