@@ -6,6 +6,15 @@
 It blocks writes to persistence layers during a "forgetted window" while keeping
 reads working normally. The agent has full context but can't write new context.
 
+## Which document wins
+
+If these documents disagree, follow this priority order and correct the one that is out of date:
+
+1. `AGENTS.md` "Boundaries": what to always do, ask about first and never do. An approval covers the current task only
+2. `INTENT.md`: the behavior contract
+3. `README.md` "Limitations": the full list of writes that are not caught
+4. This file, which is a summary
+
 ## Architecture
 
 ```

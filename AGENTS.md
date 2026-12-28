@@ -33,5 +33,5 @@ forgetted/
 
 ## Boundaries
 - Always: run tests before committing
-- Ask first: new dependencies, adapter changes
+- Ask first: new dependencies, adapter changes. An approval covers the current task only; ask again for the next one
 - Never: commit API keys, modify test fixtures without re-running full suite
