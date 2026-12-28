@@ -6,7 +6,8 @@ on:
     branches: [main]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Python 3.9 is not available on the Ubuntu 26.04 image behind ubuntu-latest.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12"]
