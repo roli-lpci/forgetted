@@ -13,15 +13,18 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
 
+from forgetted import guard as guard_module
 from forgetted.checkpoint import create_checkpoint, load_checkpoint
 from forgetted.cleaner import delete_session_log, find_session_log
-from forgetted.guard import ForgetGuard
+from forgetted.guard import DroppedWriteError, ForgetGuard
 from forgetted.session import ForgetSession
 from forgetted.trigger import is_forget_trigger
 
@@ -35,6 +38,8 @@ def clean_scratch():
     SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
     (SCRATCH_ROOT / "memory").mkdir()
     yield
+    for guard in tuple(guard_module._active_guards):
+        guard.stop()  # a failed test must not leave a session behind
 
 
 # =========================================================================
@@ -534,3 +539,256 @@ class TestSessionEdgeCases:
             raise RuntimeError("test exception")
         assert Path.write_text is original_write_text
         assert Path.write_bytes is original_write_bytes
+
+
+# =========================================================================
+# 6. MOVING A FILE WHOSE WRITE WAS DROPPED
+# =========================================================================
+
+MOVES = {
+    "os.replace": os.replace,
+    "os.rename": os.rename,
+    "Path.replace": lambda src, dst: Path(src).replace(dst),
+    "Path.rename": lambda src, dst: Path(src).rename(dst),
+    "shutil.move": shutil.move,
+}
+if hasattr(Path, "move"):
+    MOVES["Path.move"] = lambda src, dst: Path(src).move(dst)
+move_ways = pytest.mark.parametrize("way", MOVES)
+
+
+def _call(way, src, dst):
+    # Look os functions up now, not when this module was imported.
+    if way.startswith("os."):
+        return getattr(os, way[3:])(src, dst)
+    return MOVES[way](src, dst)
+
+
+class TestMoveAfterDroppedWrite:
+    @pytest.fixture
+    def files(self):
+        target = SCRATCH_ROOT / "memory" / "notes.md"
+        temporary = SCRATCH_ROOT / "memory" / "notes.tmp"
+        target.write_text("good")
+        temporary.write_text("stale")
+        return temporary, target
+
+    @move_ways
+    @pytest.mark.parametrize("write", ["open", "Path.write_text"])
+    def test_old_temporary_file_does_not_replace_good_data(self, files, way, write):
+        temporary, target = files
+        with ForgetSession(str(SCRATCH_ROOT)):
+            if write == "open":
+                with open(temporary, "w") as f:
+                    f.write("new")
+            else:
+                temporary.write_text("new")
+            with pytest.raises(DroppedWriteError, match="notes.tmp"):
+                _call(way, temporary, target)
+        assert target.read_text() == "good"
+        assert temporary.read_text() == "stale"
+
+    @move_ways
+    def test_new_temporary_file_still_raises_file_not_found(self, files, way):
+        temporary, target = files
+        temporary.unlink()
+        with ForgetSession(str(SCRATCH_ROOT)):
+            temporary.write_text("new")
+            with pytest.raises(FileNotFoundError):
+                _call(way, temporary, target)
+        assert target.read_text() == "good"
+
+    @move_ways
+    def test_files_without_a_dropped_write_still_move(self, files, way):
+        temporary, target = files
+        other = SCRATCH_ROOT / "memory" / "other.md"
+        with ForgetSession(str(SCRATCH_ROOT)):
+            other.write_text("dropped")
+            _call(way, temporary, target)
+        assert target.read_text() == "stale"
+        assert not temporary.exists()
+
+    @move_ways
+    def test_plain_temporary_file_outside_protected_paths_moves(self, way):
+        temporary, target = SCRATCH_ROOT / "a.tmp", SCRATCH_ROOT / "a.txt"
+        temporary.write_text("stale")
+        target.write_text("good")
+        with ForgetSession(str(SCRATCH_ROOT)):
+            temporary.write_text("new")
+            _call(way, temporary, target)
+        assert target.read_text() == "new"
+
+    def test_relative_linked_and_dir_fd_sources_are_recognized(self, files, monkeypatch):
+        temporary, target = files
+        link = SCRATCH_ROOT / "link.tmp"
+        link.symlink_to(temporary)
+        monkeypatch.chdir(temporary.parent)
+        with ForgetSession(str(SCRATCH_ROOT)):
+            link.write_text("new")
+            with pytest.raises(DroppedWriteError):
+                os.replace("notes.tmp", "notes.md")
+            with pytest.raises(DroppedWriteError):
+                os.replace(link, target)
+            if hasattr(os, "O_DIRECTORY"):
+                fd = os.open(temporary.parent, os.O_RDONLY)
+                try:
+                    with pytest.raises(DroppedWriteError):
+                        os.replace("notes.tmp", "notes.md", src_dir_fd=fd, dst_dir_fd=fd)
+                finally:
+                    os.close(fd)
+        assert target.read_text() == "good"
+        assert link.is_symlink()
+
+    def test_file_replaced_after_the_dropped_write_can_move(self, files):
+        """The path now holds another, complete file, so nothing old is moved."""
+        temporary, target = files
+        fresh = SCRATCH_ROOT / "fresh.txt"
+        with ForgetSession(str(SCRATCH_ROOT)):
+            temporary.write_text("dropped")
+            fresh.write_text("fresh")
+            os.replace(fresh, temporary)
+            os.replace(temporary, target)
+        assert target.read_text() == "fresh"
+
+    def test_outer_session_remembers_a_write_dropped_in_an_inner_one(self, files):
+        temporary, target = files
+        with ForgetSession(str(SCRATCH_ROOT)):
+            with ForgetSession(str(SCRATCH_ROOT)):
+                temporary.write_text("new")
+            with pytest.raises(DroppedWriteError):
+                os.replace(temporary, target)
+        assert target.read_text() == "good"
+
+    def test_check_starts_empty_and_originals_come_back(self, files):
+        temporary, target = files
+        before = (os.replace, os.rename, Path.replace, Path.rename)
+        session = ForgetSession(str(SCRATCH_ROOT))
+        with session:
+            temporary.write_text("dropped")
+        assert (os.replace, os.rename, Path.replace, Path.rename) == before
+        with session:
+            os.replace(temporary, target)
+        assert target.read_text() == "stale"
+
+    def test_log_cleanup_works_while_another_session_is_active(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "send2trash", None)
+        log = SCRATCH_ROOT / "S1.jsonl"
+        log.write_text("before")
+        with ForgetSession(str(SCRATCH_ROOT)):
+            with ForgetSession(str(SCRATCH_ROOT), session_id="S1", agents_dir=str(SCRATCH_ROOT)):
+                log.write_text("dropped")
+            assert not log.exists()
+        assert (SCRATCH_ROOT / "S1.jsonl.deleted").read_text() == "before"
+
+
+# =========================================================================
+# 7. RE-ENTRY AND THREADS
+# =========================================================================
+
+
+class TestReentryAndThreads:
+    @pytest.mark.parametrize("kind", [ForgetSession, ForgetGuard])
+    def test_same_object_entered_twice_stays_active_until_last_exit(self, kind):
+        target = SCRATCH_ROOT / "memory" / "reentry.md"
+        real_open = io.open
+        session = kind(str(SCRATCH_ROOT))
+        with session:
+            with session:
+                pass
+            target.write_text("after inner exit")
+        assert not target.exists()
+        assert io.open is real_open
+        target.write_text("after the session")
+        assert target.exists()
+
+    def test_start_twice_needs_one_stop(self):
+        target = SCRATCH_ROOT / "memory" / "twice.md"
+        session = ForgetSession(str(SCRATCH_ROOT))
+        session.start()
+        session.start()
+        session.stop()
+        assert not session.is_active
+        target.write_text("saved")
+        assert target.exists()
+
+    def test_start_during_the_last_stop_keeps_the_new_session_protected(self, monkeypatch):
+        """Fixed interleaving: B starts after A found no guard left, before A restores."""
+        target = SCRATCH_ROOT / "memory" / "interleaved.md"
+        real = (io.open, Path.open, os.replace)
+        a, b = ForgetGuard(str(SCRATCH_ROOT)), ForgetGuard(str(SCRATCH_ROOT))
+        b_started = threading.Event()
+
+        def start_b():
+            b.start()
+            b_started.set()
+
+        thread = threading.Thread(target=start_b)
+
+        class PausingList(list):
+            def pop(self, *args):
+                if thread.ident is None:
+                    thread.start()
+                    b_started.wait(0.5)  # With the lock, B can only start after A is done.
+                return super().pop(*args)
+
+        monkeypatch.setattr(guard_module, "_originals", PausingList())
+        a.start()
+        a.stop()
+        thread.join(5)
+        try:
+            assert b.active
+            target.write_text("secret")
+        finally:
+            b.stop()
+        assert not target.exists()
+        assert (io.open, Path.open, os.replace) == real
+
+    def test_guards_stopped_while_the_list_is_walked(self):
+        """Fixed interleaving: two other guards stop between two steps of the walk."""
+        target = SCRATCH_ROOT / "memory" / "walk.md"
+
+        class StopsOthers(ForgetGuard):
+            def _is_protected(self, filepath):
+                first.stop()
+                self.stop()
+                return False
+
+        first = ForgetGuard(str(SCRATCH_ROOT / "one"))
+        middle = ForgetGuard(str(SCRATCH_ROOT))
+        last = StopsOthers(str(SCRATCH_ROOT / "two"))
+        # The builtin open() is checked once; Path.open would be checked again inside.
+        with first, middle, last, open(target, "w") as f:
+            f.write("secret")
+        assert not target.exists()
+
+    def test_many_threads_with_short_sessions(self):
+        real = (io.open, Path.open, Path.replace, os.replace)
+        saved, errors = [], []
+
+        def run(number):
+            workspace = SCRATCH_ROOT / f"thread{number}"
+            (workspace / "memory").mkdir(parents=True)
+            try:
+                for turn in range(150):
+                    target = workspace / "memory" / f"{turn}.md"
+                    with ForgetSession(str(workspace)):
+                        target.write_text("secret")
+                    if target.exists():
+                        saved.append(target)
+            except Exception as exc:
+                errors.append(exc)
+
+        interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            threads = [threading.Thread(target=run, args=(n,)) for n in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(60)
+        finally:
+            sys.setswitchinterval(interval)
+        assert not any(thread.is_alive() for thread in threads)
+        assert errors == []
+        assert saved == []
+        assert (io.open, Path.open, Path.replace, os.replace) == real

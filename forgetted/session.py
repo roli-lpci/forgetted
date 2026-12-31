@@ -7,7 +7,7 @@ This is the main entry point for v0.2 usage.
 Ordering contract for stop():
     1. Re-enable all adapters (restore normal writes) — always happens first.
     2. Run cleanup on each adapter (post-window sweep) — runs after enable.
-    3. Clean session log if requested.
+    3. Move the session log to the trash, or rename it, if requested.
 
 This ordering ensures that cleanup code can write freely (e.g., mem0.delete)
 because adapters are already re-enabled when cleanup runs.
@@ -20,12 +20,13 @@ Usage::
     from forgetted.session import ForgetSession
 
     with ForgetSession("/path/to/workspace") as fs:
-        # ... everything here is forgetted ...
+        # ... covered writes in here are dropped ...
         pass
-    # adapters re-enabled, cleanup done, session log deleted
+    # adapters re-enabled, cleanup done, session log moved to the trash or renamed
 """
 
 import logging
+import threading
 from typing import Optional
 
 from .adapters.base import PersistenceAdapter
@@ -63,6 +64,8 @@ class ForgetSession:
         self.session_id = session_id
         self.agents_dir = agents_dir
         self._started = False
+        self._entries = 0  # how many ``with`` blocks are using this object
+        self._lock = threading.RLock()
 
         # FileWriteAdapter is always the base layer (safety net).
         self._adapters: list[PersistenceAdapter] = [FileWriteAdapter(workspace)]
@@ -98,24 +101,25 @@ class ForgetSession:
         checkpoint_summary : str, optional
             If provided, saves a resumption checkpoint before disabling.
         """
-        if self._started:
-            return  # Idempotent — double-start is a no-op.
+        with self._lock:
+            if self._started:
+                return  # Idempotent — double-start is a no-op.
 
-        # Save checkpoint before going dark.
-        if checkpoint_summary:
-            create_checkpoint(checkpoint_summary, self.workspace)
+            # Save checkpoint before going dark.
+            if checkpoint_summary:
+                create_checkpoint(checkpoint_summary, self.workspace)
 
-        # Disable all adapters. Each adapter is independent — one failure
-        # doesn't prevent others from disabling.
-        for adapter in self._adapters:
-            try:
-                adapter.disable()
-            except Exception as exc:
-                logger.error("🫥 Failed to disable adapter '%s': %s", adapter.name, exc)
+            # Disable all adapters. Each adapter is independent — one failure
+            # doesn't prevent others from disabling.
+            for adapter in self._adapters:
+                try:
+                    adapter.disable()
+                except Exception as exc:
+                    logger.error("🫥 Failed to disable adapter '%s': %s", adapter.name, exc)
 
-        self._started = True
-        adapter_names = ", ".join(a.name for a in self._adapters)
-        logger.info("🫥 Forgetted session started — %d adapters active (%s)", len(self._adapters), adapter_names)
+            self._started = True
+            adapter_names = ", ".join(a.name for a in self._adapters)
+            logger.info("🫥 Forgetted session started — %d adapters active (%s)", len(self._adapters), adapter_names)
 
     def stop(self, clean: bool = True) -> None:
         """Close the forgetted window.
@@ -123,49 +127,56 @@ class ForgetSession:
         Ordering contract:
             1. Re-enable all adapters (restore normal writes)
             2. Run cleanup on each adapter (if clean=True)
-            3. Delete session log (if session_id and agents_dir provided)
+            3. Move the session log to the trash or rename it (if session_id and agents_dir provided)
 
         Parameters
         ----------
         clean : bool
             If True (default), run cleanup sweep on all adapters and
-            delete the session log. Set to False to skip cleanup.
+            move the session log away. Set to False to skip cleanup.
         """
-        if not self._started:
-            return  # Idempotent — stop before start is a no-op.
+        with self._lock:
+            if not self._started:
+                return  # Idempotent — stop before start is a no-op.
 
-        # Step 1: Re-enable all adapters first.
-        # This ensures cleanup code can write freely (e.g., mem0.delete).
-        for adapter in self._adapters:
-            try:
-                adapter.enable()
-            except Exception as exc:
-                logger.error("🫥 Failed to enable adapter '%s': %s", adapter.name, exc)
-
-        # Step 2: Run cleanup sweep.
-        if clean:
+            # Step 1: Re-enable all adapters first.
+            # This ensures cleanup code can write freely (e.g., mem0.delete).
             for adapter in self._adapters:
                 try:
-                    adapter.cleanup()
+                    adapter.enable()
                 except Exception as exc:
-                    logger.error("🫥 Cleanup failed for adapter '%s': %s", adapter.name, exc)
+                    logger.error("🫥 Failed to enable adapter '%s': %s", adapter.name, exc)
 
-            # Step 3: Delete session log.
-            if self.session_id and self.agents_dir:
-                log = find_session_log(self.session_id, self.agents_dir)
-                if log:
-                    delete_session_log(log)
+            # Step 2: Run cleanup sweep.
+            if clean:
+                for adapter in self._adapters:
+                    try:
+                        adapter.cleanup()
+                    except Exception as exc:
+                        logger.error("🫥 Cleanup failed for adapter '%s': %s", adapter.name, exc)
 
-        self._started = False
-        logger.info("🫥 Forgetted session stopped (clean=%s)", clean)
+                # Step 3: Move the session log away.
+                if self.session_id and self.agents_dir:
+                    log = find_session_log(self.session_id, self.agents_dir)
+                    if log:
+                        delete_session_log(log)
+
+            self._started = False
+            logger.info("🫥 Forgetted session stopped (clean=%s)", clean)
 
     # -- context manager ----------------------------------------------------
 
     def __enter__(self):
-        self.start()
+        with self._lock:
+            self.start()
+            self._entries += 1
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         # Always stop and clean up, even if an exception occurred.
-        self.stop(clean=True)
+        # The same session may be entered more than once; only the last exit stops it.
+        with self._lock:
+            self._entries -= 1
+            if self._entries == 0:
+                self.stop(clean=True)
         return False  # Don't suppress exceptions.

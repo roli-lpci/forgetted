@@ -3,8 +3,8 @@
 ## What this project is
 
 `forgetted` is a Python package that gives AI agents selective memory governance.
-It blocks writes to persistence layers during a "forgetted window" while keeping
-reads working normally. The agent has full context but can't write new context.
+It drops the writes it covers during a "forgetted window" while read-only access
+keeps working. README.md "Limitations" lists the write routes it does not cover.
 
 ## Architecture
 
@@ -27,8 +27,8 @@ forgetted/
 
 1. **The `open` / `io.open` / `Path.open` patch** is the safety net under the other adapters
 2. **Adapter pattern** for extensibility — each persistence layer registers separately
-3. **No-op returns** instead of raising — agent code doesn't crash, writes silently vanish
-4. **ForgetSession.stop() ordering**: enable first → cleanup → delete log (so cleanup code can write)
+3. **No-op returns** for a blocked `open`; code that then needs a real file can still raise
+4. **ForgetSession.stop() ordering**: enable first → cleanup → move the log away (so cleanup code can write)
 5. **Idempotent** — double-start, stop-before-start, double-stop are all safe no-ops
 
 ## Running tests
@@ -38,7 +38,7 @@ pip install -e ".[dev]"
 pytest tests/ -v
 ```
 
-162 tests. Test files:
+More than 200 tests. Test files:
 - `test_forgetted.py` — core module tests (triggers, guard, checkpoint, cleaner)
 - `test_session.py` — ForgetSession orchestrator tests
 - `test_adapters.py` — FileWriteAdapter, Mem0Adapter, HindsightAdapter and CrewAIAdapter tests (fake objects, no framework installed)
@@ -52,7 +52,9 @@ pytest tests/ -v
 - `tempfile`, `io.FileIO`, custom openers, C extensions, handles or `open` references from before the
   window, and other letter cases bypass — asserted as a bypass. README.md "Limitations" is the full list.
 
-All active guards share one dispatcher per patched function, so overlapping sessions may stop in any order.
+All active guards share one dispatcher per patched function, so file protection does not depend on the order in which overlapping sessions stop.
+`_lock` guards starting and stopping. Do not log while holding it.
+Moves are patched only to refuse a file whose write was dropped (`DroppedWriteError`).
 
 These are acceptable for the threat model:
 "Don't let this shape my agent's memory" — not "prevent all possible file I/O."

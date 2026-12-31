@@ -7,7 +7,7 @@ Stack: Python 3.9+, zero required dependencies.
 ## Commands
 ```bash
 pip install -e ".[dev]"          # Install with dev deps
-python -m pytest tests/ -v       # Run tests (162 tests)
+python -m pytest tests/ -v       # Run tests (200+ tests)
 ```
 
 ## Project Structure
@@ -27,7 +27,7 @@ forgetted/
 ```
 
 ## Testing
-- 162 tests. The Hindsight integration test is skipped without `hindsight-client`, the letter-case test on case-sensitive filesystems. Tests named `*_bypasses_guard` pin writes that still persist
+- More than 200 tests. The tests with the released Hindsight client are skipped without `hindsight-client`, the letter-case test on case-sensitive filesystems. Tests named `*_bypasses_guard` pin writes that still persist
 - Run full suite before any PR that touches core logic
 
 ## Boundaries

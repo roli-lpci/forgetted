@@ -1,14 +1,15 @@
 # forgetted
 
-> Selective memory governance for AI agents. Branch the conversation timeline — keep context, block persistence.
+> Selective memory governance for AI agents. Drop ordinary writes to memory files during a session; keep them readable.
 
-forgetted gives AI agents an "incognito mode." During a forgetted window, the agent has full context but writes nothing to memory files, session logs, vector DBs, or deliverables. When the window closes, everything is cleaned up as if it never happened.
+forgetted gives AI agents an "incognito mode." During a forgetted window, writes to memory files, session logs and deliverables made through Python's open, io.open and Path.open are dropped, and read-only access still works. Adapters cover mem0, Hindsight and CrewAI. Other write routes still persist; README Limitations lists them.
 
 Key properties:
 - builtins.open, io.open and Path.open are patched (Path.write_text and Path.write_bytes go through them); os.open and other routes are not covered
 - Adapter pattern for extensibility (file writes, mem0, Hindsight, CrewAI, custom)
-- No-op returns instead of raising — agent code doesn't crash
-- Idempotent: double-start, stop-before-start, double-stop are safe
+- A blocked open returns a no-op handle; code that then needs a real file can raise
+- Moving a file whose write was dropped raises DroppedWriteError and changes no file
+- Idempotent: double-start, stop-before-start, double-stop are safe; sessions may overlap and run in several threads
 
 Stack: Python 3.9+, zero required dependencies. Optional mem0, Hindsight and CrewAI adapters (duck-typed; no framework import).
 
@@ -21,11 +22,11 @@ Stack: Python 3.9+, zero required dependencies. Optional mem0, Hindsight and Cre
 - [Guard](forgetted/guard.py): ForgetGuard — patches builtins.open, io.open and Path.open
 - [Trigger](forgetted/trigger.py): Detect forgetted activation in user messages
 - [Checkpoint](forgetted/checkpoint.py): Save/load resumption files
-- [Cleaner](forgetted/cleaner.py): Find and delete session logs
+- [Cleaner](forgetted/cleaner.py): Find session logs and move them to the trash or rename them
 - [Adapters](forgetted/adapters/): PersistenceAdapter ABC + file_write, mem0, and native (Hindsight/CrewAI) adapters
 
 ## Testing
-- 162 tests covering triggers, guard, checkpoint, cleaner, session, adapters, and adversarial vectors. Tests named *_bypasses_guard pin writes that still persist, such as os.open; README Limitations lists them.
+- More than 200 tests covering triggers, guard, checkpoint, cleaner, session, adapters, and adversarial vectors. Tests named *_bypasses_guard pin writes that still persist, such as os.open; README Limitations lists them.
 
 ## Optional
 - [License](LICENSE): Apache 2.0

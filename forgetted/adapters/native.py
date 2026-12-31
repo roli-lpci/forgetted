@@ -1,5 +1,6 @@
 """Adapters for frameworks with a native read-only boolean flag."""
 
+from contextvars import ContextVar
 from threading import RLock
 from typing import Any
 
@@ -63,12 +64,45 @@ class _NativeFlagAdapter(PersistenceAdapter):
         """No sweep is needed because the framework refused writes."""
 
 
+_context_probe: ContextVar[None] = ContextVar("forgetted_context_probe", default=None)
+
+
+class _HindsightSuspension:
+    """One entered ``suspend_retains()`` scope and the adapters that share it."""
+
+    def __init__(self, target: Any):
+        self.target = target
+        self.owners = 1
+        self._scope = target.suspend_retains()
+        self._scope.__enter__()
+        self._token = _context_probe.set(None)
+
+    def entered_here(self) -> bool:
+        """Return True in the thread or async task that entered the scope.
+
+        A ContextVar token can only be reset in the context that created it.
+        """
+        try:
+            _context_probe.reset(self._token)
+        except ValueError:
+            return False
+        self._token = _context_probe.set(None)
+        return True
+
+    def exit(self) -> None:
+        self._scope.__exit__(None, None, None)
+
+
+_suspensions: list[_HindsightSuspension] = []
+
+
 class HindsightAdapter(_NativeFlagAdapter):
     """Enter Hindsight's task-local retain suspension for the active window.
 
-    ``Hindsight.suspend_retains()`` is a synchronous context manager. Keeping
-    its manager instance lets ``enable()`` exit the exact scope entered by
-    ``disable()``, which is required for ContextVar token cleanup.
+    ``Hindsight.suspend_retains()`` scopes must be exited in reverse order and in
+    the thread or task that entered them. Adapters that overlap on one client in one
+    thread or task therefore share a single scope: the first enters it and the last
+    one to stop exits it, in whatever order they stop.
     """
 
     adapter_name = "hindsight"
@@ -83,34 +117,32 @@ class HindsightAdapter(_NativeFlagAdapter):
         self._target = target
         self._suspension = None
         self._active = False
-        self._lock = RLock()
-
-    @property
-    def is_active(self) -> bool:
-        with self._lock:
-            return self._active
 
     def disable(self) -> None:
-        with self._lock:
+        with _leases_lock:
             if self._active:
                 return
-            suspension = self._target.suspend_retains()
-            suspension.__enter__()
+            for suspension in _suspensions:
+                if suspension.target is self._target and suspension.entered_here():
+                    suspension.owners += 1
+                    break
+            else:
+                suspension = _HindsightSuspension(self._target)
+                _suspensions.append(suspension)
             self._suspension = suspension
             self._active = True
 
     def enable(self) -> None:
-        with self._lock:
+        with _leases_lock:
             if not self._active:
                 return
             suspension = self._suspension
-            try:
-                # ForgetSession calls enable() from its finally/stop path; the
-                # Hindsight context manager only needs exit to reset its token.
-                suspension.__exit__(None, None, None)
-            finally:
-                self._suspension = None
-                self._active = False
+            self._suspension = None
+            self._active = False
+            suspension.owners -= 1
+            if suspension.owners == 0:
+                _suspensions.remove(suspension)
+                suspension.exit()
 
     def cleanup(self) -> None:
         """No sweep is needed because Hindsight suppressed retains in-scope."""

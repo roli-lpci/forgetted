@@ -1,5 +1,7 @@
 """Tests for persistence adapters."""
 
+import asyncio
+import contextvars
 import shutil
 import threading
 from contextlib import contextmanager
@@ -10,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from forgetted import guard as guard_module
 from forgetted.adapters import native
 from forgetted.adapters.file_write import FileWriteAdapter
 from forgetted.adapters.native import CrewAIAdapter, HindsightAdapter
@@ -25,6 +28,8 @@ def clean_scratch():
     SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
     (SCRATCH_ROOT / "memory").mkdir()
     yield
+    for guard in tuple(guard_module._active_guards):
+        guard.stop()  # a failed test must not leave a session behind
 
 
 class TestFileWriteAdapter:
@@ -252,16 +257,25 @@ def test_native_adapter_rejects_unsupported_version(native_adapter):
 
 
 class _FakeHindsight:
+    """Suspends the way the released client does: with a ContextVar and its token."""
+
     def __init__(self):
         self.suspension_depth = 0
+        self._suspended = contextvars.ContextVar("suspended", default=False)
+
+    @property
+    def suspended(self):
+        return self._suspended.get()
 
     @contextmanager
     def suspend_retains(self):
+        token = self._suspended.set(True)
         self.suspension_depth += 1
         try:
             yield
         finally:
             self.suspension_depth -= 1
+            self._suspended.reset(token)
 
 
 def test_hindsight_adapter_enters_and_exits_suspend_retains_idempotently():
@@ -286,12 +300,59 @@ def test_hindsight_adapters_support_nested_scopes_on_one_client():
 
     outer.disable()
     inner.disable()
-    assert target.suspension_depth == 2
+    assert target.suspension_depth == 1  # shared, entered once
 
     inner.enable()
-    assert target.suspension_depth == 1
+    assert target.suspended
     outer.enable()
+    assert not target.suspended
     assert target.suspension_depth == 0
+    assert native._suspensions == []
+
+
+def test_overlapping_hindsight_sessions_may_stop_outer_first():
+    target = _FakeHindsight()
+    first = ForgetSession(str(SCRATCH_ROOT), adapters=[HindsightAdapter(target)])
+    second = ForgetSession(str(SCRATCH_ROOT), adapters=[HindsightAdapter(target)])
+
+    first.start()
+    second.start()
+    first.stop()
+    assert target.suspended, "the second session is still active"
+    second.stop()
+    assert not target.suspended, "no session is left"
+
+
+def test_hindsight_suspension_is_not_shared_between_tasks():
+    """Each task has its own suspension, so each must enter and exit its own."""
+    target = _FakeHindsight()
+
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def other_task():
+            adapter = HindsightAdapter(target)
+            adapter.disable()
+            started.set()
+            await release.wait()
+            assert target.suspended
+            adapter.enable()
+            assert not target.suspended
+
+        task = asyncio.create_task(other_task())
+        await started.wait()
+        assert not target.suspended
+        adapter = HindsightAdapter(target)
+        adapter.disable()
+        assert target.suspended
+        release.set()
+        await task
+        assert target.suspended
+        adapter.enable()
+        assert not target.suspended
+
+    asyncio.run(scenario())
+    assert native._suspensions == []
 
 
 def test_hindsight_adapter_exits_scope_after_exception_and_can_restart():
@@ -326,6 +387,39 @@ def test_hindsight_adapter_with_released_client_needs_no_server():
     assert adapter.is_active
     adapter.enable()
     assert not adapter.is_active
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_overlapping_sessions_with_released_hindsight_client(order):
+    """Only the final network call is replaced; nothing is sent."""
+    hindsight_client = pytest.importorskip("hindsight_client")
+
+    async def scenario():
+        client = hindsight_client.Hindsight(base_url="http://127.0.0.1:1")
+        sent = []
+
+        async def transport(*args, **kwargs):
+            sent.append(args)
+
+        client.memory.retain_memories = transport
+
+        async def retain():
+            sent.clear()
+            await client.aretain("bank", "text")
+            return bool(sent)
+
+        sessions = [ForgetSession(str(SCRATCH_ROOT), adapters=[HindsightAdapter(client)]) for _ in range(2)]
+        seen = [await retain()]
+        for session in sessions:
+            session.start()
+        seen.append(await retain())
+        for index in order:
+            sessions[index].stop()
+            seen.append(await retain())
+        await client.aclose()
+        return seen
+
+    assert asyncio.run(scenario()) == [True, False, False, True]
 
 
 def test_native_adapter_cleanup_is_noop(native_adapter):

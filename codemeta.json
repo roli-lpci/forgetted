@@ -2,7 +2,7 @@
   "@context": "https://w3id.org/codemeta/3.1",
   "@type": "SoftwareSourceCode",
   "name": "forgetted",
-  "description": "Selective memory governance for AI agents: inside a context-managed window, agent writes to memory files, session logs, deliverables, and (optionally) a vector store are intercepted and vanish on exit, while reads keep working throughout.",
+  "description": "Selective memory governance for AI agents: inside a context-managed window, ordinary Python writes to memory files, session logs and deliverables are dropped while read-only access still works. Adapters cover some memory stores. Other write routes still persist and are listed in the README.",
   "codeRepository": "https://github.com/hermes-labs-ai/forgetted",
   "version": "0.3.1",
   "license": "https://spdx.org/licenses/Apache-2.0",
