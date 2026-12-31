@@ -31,6 +31,7 @@ forgetted/
 - Run full suite before any PR that touches core logic
 
 ## Boundaries
+- Each task is independent. Do not carry over instructions or assumptions from earlier tasks unless you are told to.
 - Always: run tests before committing
 - Ask first: new dependencies, adapter changes
 - Never: commit API keys, modify test fixtures without re-running full suite

@@ -6,6 +6,15 @@
 It drops the writes it covers during a "forgetted window" while read-only access
 keeps working. README.md "Limitations" lists the write routes it does not cover.
 
+## Working rules
+
+Each task is independent. Do not carry over instructions or assumptions from earlier tasks unless you are told to.
+
+If instructions conflict, follow this priority order:
+1. Never lose a user's data.
+2. Never promise more than README.md "Limitations" and the tests show.
+3. Follow the style rules below.
+
 ## Architecture
 
 ```
