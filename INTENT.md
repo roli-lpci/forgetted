@@ -12,7 +12,7 @@ A selective memory governance primitive for AI agents. During a bounded session 
 - saves a resumption checkpoint to `memory/forgetted-checkpoint.md` before going dark when `checkpoint_summary` is provided
 - consumes the checkpoint on the next `load_checkpoint()` call and deletes it immediately after reading (single-use)
 - blocks mem0 `add` and `update` calls during the window via `Mem0Adapter`
-- runs a post-window cleanup sweep on each adapter. With mem0 1.x, cleanup afterwards also deletes the memories mem0 lists as created during the window. mem0 2.x refuses that query, so nothing is deleted there.
+- runs a post-window cleanup sweep on each adapter. With mem0 1.x, cleanup afterwards also deletes the memories mem0 lists as created between the start of the window and the moment writes are restored. A memory whose time is missing or unclear is kept. mem0 2.x refuses that query, so nothing is deleted there.
 - moves the session log to the trash, or renames it to `.jsonl.deleted`, after the window if `session_id` and `agents_dir` are provided
 - supports additional custom adapters implementing the `PersistenceAdapter` base class
 - raises `RuntimeError` if an adapter is added after `start()` has been called

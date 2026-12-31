@@ -8,6 +8,7 @@
 - Sessions may start and stop in several threads. Without a lock, a session could be active but unprotected, with no error.
 - Entering the same session object twice no longer ends the session at the inner exit. The last exit ends it. `start()` may still be called twice and needs one `stop()`.
 - `is_active` is no longer true while a stopping session already lets writes through, and an adapter's cleanup may wait for another thread that calls `stop()`.
+- `Mem0Adapter` cleanup no longer deletes a memory that another thread adds normally while cleanup is running.
 - In the usual "write, then move" save, a dropped write no longer lets an older temporary file replace good data (see "Still not covered" for two exceptions). Moving a file or link whose write was dropped in the session raises `forgetted.DroppedWriteError`, and both files stay as they are. This covers `os.replace`, `os.rename`, `Path.replace`, `Path.rename`, `Path.move` and `shutil.move`.
 - `HindsightAdapter` now enters and exits the released client's task-local `suspend_retains()` context manager instead of expecting a `retain_suspended` boolean (#34). In 0.3.0 the adapter raised `AttributeError` with the released `hindsight-client`. It needs `hindsight-client` 0.10.1 or newer. Sessions that overlap on one client in the same thread or task share one suspension, which ends when the last of them stops.
 ### Changed
@@ -21,7 +22,7 @@
 - A `memory/` folder, or a file in it, that is a link to a place outside the workspace: writes to it are saved.
 - The content of a session log that already exists: on exit it is moved to the trash or renamed to `.jsonl.deleted`, not erased.
 - Some moves after a dropped write. The check does not see a move function imported before the session, for example by `from os import replace`, or a file whose parent folder was renamed after the dropped write. In those cases the old file can still replace good data.
-- Memories that reach mem0 2.x in another way than the blocked `add` and `update`. With mem0 1.x, cleanup afterwards also deletes the memories mem0 lists as created during the window. mem0 2.x refuses that query, so nothing is deleted there.
+- Memories that reach mem0 2.x in another way than the blocked `add` and `update`. With mem0 1.x, cleanup afterwards also deletes the memories mem0 lists as created between the start of the window and the moment writes are restored. A memory whose time is missing or unclear is kept. mem0 2.x refuses that query, so nothing is deleted there.
 - Two sessions with a `Mem0Adapter` on the same memory must still stop in reverse order. Otherwise mem0 writes come back too early, and stay blocked after the last session.
 
 ## [0.3.0] - 2026-09-11

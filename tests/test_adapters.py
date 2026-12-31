@@ -4,6 +4,7 @@ import asyncio
 import contextvars
 import shutil
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -165,6 +166,66 @@ class TestMem0Adapter:
         adapter.cleanup()
 
         assert [call.args[0] for call in mock_memory.delete.call_args_list] == ["new-offset", "new-z"]
+
+    def test_cleanup_keeps_memories_added_after_writes_are_restored(self):
+        """Another thread may add a memory normally while cleanup is running."""
+        from forgetted.adapters.mem0 import Mem0Adapter
+
+        class Store:
+            def __init__(self):
+                self.rows = {}
+
+            def add(self, text):
+                self.rows[text] = datetime.now(timezone(timedelta(hours=-8))).isoformat()
+
+            def get_all(self, user_id):
+                if not session.is_active:
+                    thread = threading.Thread(target=self.add, args=("normal",))
+                    thread.start()
+                    thread.join()
+                return {"results": [{"id": text, "created_at": at} for text, at in self.rows.items()]}
+
+            def delete(self, memory_id):
+                del self.rows[memory_id]
+
+        store = Store()
+        store.add("before")
+        time.sleep(0.01)
+        session = ForgetSession(str(SCRATCH_ROOT), adapters=[Mem0Adapter(store)])
+        with session:
+            store.add("blocked")
+            time.sleep(0.01)
+            Store.add(store, "leaked")
+            time.sleep(0.01)
+        assert sorted(store.rows) == ["before", "normal"]
+
+    @pytest.mark.parametrize(
+        ("created_at", "deleted"),
+        [
+            ("2026-07-31T12:00:05.250000+00:00", True),
+            ("2026-07-31T05:00:05.250000-07:00", True),
+            ("2026-07-31T12:00:09.600000+00:00", False),  # after the end
+            ("2026-07-31T05:00:09.600000-07:00", False),
+            ("2026-07-31T12:00:08+00:00", True),
+            ("2026-07-31T12:00:09+00:00", False),  # cut to seconds: may be from after the end
+            ("2026-07-31T12:00:09.500000+00:00", False),  # exactly the end
+            ("2026-07-31T12:00:05.250000", False),  # no time zone
+            ("", False),
+            (None, False),
+        ],
+    )
+    def test_cleanup_deletes_only_what_was_certainly_created_in_the_window(self, created_at, deleted):
+        from forgetted.adapters.mem0 import Mem0Adapter
+
+        start = datetime(2026, 7, 31, 12, 0, 1, tzinfo=timezone.utc).timestamp()
+        mock_memory = self._make_mock_memory()
+        mock_memory.get_all.return_value = {"results": [{"id": "x", "created_at": created_at}]}
+        adapter = Mem0Adapter(mock_memory)
+        adapter._window_start, adapter._window_end = start, start + 8.5
+
+        adapter.cleanup()
+
+        assert mock_memory.delete.called is deleted
 
     def test_cleanup_keeps_support_for_epoch_timestamps(self):
         from forgetted.adapters.mem0 import Mem0Adapter

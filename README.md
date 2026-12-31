@@ -164,7 +164,7 @@ if is_forget_trigger(user_message):  # "/forget", "off the record", etc.
 
 1. **`FileWriteAdapter`** (always on) — patches `builtins.open`, `io.open` and `Path.open` to intercept writes to protected paths. Returns no-op file handles, so the write itself does not raise. Code that then needs a real file can raise: see [Limitations](#limitations). It also refuses to move a file whose write was dropped.
 
-2. **`Mem0Adapter`** (opt-in) — patches `memory.add()` and `memory.update()` during the window. With mem0 1.x, cleanup afterwards also deletes the memories mem0 lists as created during the window. mem0 2.x refuses that query, so nothing is deleted there.
+2. **`Mem0Adapter`** (opt-in) — patches `memory.add()` and `memory.update()` during the window. With mem0 1.x, cleanup afterwards also deletes the memories mem0 lists as created between the start of the window and the moment writes are restored. A memory whose time is missing or unclear is kept. mem0 2.x refuses that query, so nothing is deleted there.
 
 3. **`HindsightAdapter`** / **`CrewAIAdapter`** (opt-in) — enter the client's task-local `suspend_retains()` scope or set CrewAI's `read_only` flag for the window, then exit the scope or restore the flag. No patching or cleanup sweep is needed.
 
@@ -199,6 +199,8 @@ class RedisAdapter(PersistenceAdapter):
 ```
 
 Register it: `ForgetSession(workspace, adapters=[RedisAdapter(client)])`
+
+`disable()` must not wait for another thread that starts or stops the same session.
 
 ## Trigger Phrases
 

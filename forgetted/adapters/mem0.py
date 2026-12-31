@@ -3,7 +3,8 @@ forgetted.adapters.mem0 — mem0 semantic memory adapter.
 
 Disables mem0 writes during a forgetted window by monkey-patching the
 Memory instance's ``add`` and ``update`` methods. On cleanup, deletes
-any memories added during the window (by timestamp comparison).
+the memories created between the start and the end of the window (by
+timestamp comparison). A memory whose time is missing or unclear is kept.
 
 Requires: ``pip install mem0ai`` (optional dependency).
 """
@@ -37,6 +38,20 @@ def _created_at_epoch(value: Any) -> Optional[float]:
     return parsed.timestamp()
 
 
+def _created_between(created: Optional[float], start: float, end: float) -> bool:
+    """Return True only if a memory was certainly created after *start* and before *end*.
+
+    A store may cut timestamps to milliseconds, seconds or minutes, so the real time
+    can be later than *created* by up to that unit. Near the end of the window such a
+    memory may be a normal one from after it.
+    """
+    if created is None or not start < created < end:
+        return False
+    microseconds = round(created * 1_000_000)
+    unit = next((size for size in (60_000_000, 1_000_000, 1_000) if microseconds % size == 0), 1)
+    return created + unit / 1_000_000 <= end
+
+
 class Mem0Adapter(PersistenceAdapter):
     """Adapter for mem0 (semantic memory layer).
 
@@ -66,6 +81,7 @@ class Mem0Adapter(PersistenceAdapter):
         self._original_update = None
         self._active = False
         self._window_start: float = 0
+        self._window_end: float = 0
 
     @property
     def name(self) -> str:
@@ -79,6 +95,7 @@ class Mem0Adapter(PersistenceAdapter):
         if self._active:
             return
         self._window_start = time.time()
+        self._window_end = 0
         self._original_add = self._memory.add
         self._original_update = getattr(self._memory, "update", None)
 
@@ -100,6 +117,8 @@ class Mem0Adapter(PersistenceAdapter):
     def enable(self) -> None:
         if not self._active:
             return
+        # Before writes are restored: what is added from now on is not ours to delete.
+        self._window_end = time.time()
         self._memory.add = self._original_add
         if self._original_update is not None:
             self._memory.update = self._original_update
@@ -111,12 +130,14 @@ class Mem0Adapter(PersistenceAdapter):
     def cleanup(self) -> None:
         """Delete any memories that leaked through during the window.
 
-        Queries mem0 for memories created after ``_window_start`` and
-        deletes them. This catches writes made by framework code that
-        bypassed the patched methods.
+        Queries mem0 for memories created between ``_window_start`` and
+        ``_window_end`` and deletes them. This catches writes made by framework
+        code that bypassed the patched methods. Other threads may already add
+        memories again while this runs; those are kept.
         """
         if self._window_start == 0:
             return
+        window_end = self._window_end or time.time()
 
         try:
             # mem0's get_all returns memories with metadata including created_at
@@ -129,7 +150,7 @@ class Mem0Adapter(PersistenceAdapter):
             deleted = 0
             for mem in memories:
                 created = _created_at_epoch(mem.get("created_at"))
-                if created is not None and created >= self._window_start:
+                if _created_between(created, self._window_start, window_end):
                     try:
                         self._memory.delete(mem["id"])
                         deleted += 1
@@ -142,3 +163,4 @@ class Mem0Adapter(PersistenceAdapter):
             logger.warning("🫥 mem0 cleanup failed (non-fatal): %s", exc)
         finally:
             self._window_start = 0
+            self._window_end = 0
