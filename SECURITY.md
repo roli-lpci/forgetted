@@ -2,13 +2,15 @@
 
 ## Scope
 
-forgetted intercepts writes made through `builtins.open`, `Path.write_text` and
-`Path.write_bytes` to protected workspace paths, and (with the `Mem0Adapter` registered) `mem0`
+forgetted intercepts writes made through `open`, `io.open` and `Path.open`
+(which includes `Path.write_text` and `Path.write_bytes`) to protected workspace
+paths, and (with the `Mem0Adapter` registered) `mem0`
 `add`/`update` calls, for the duration of a `ForgetSession` window. As
 documented in [README.md's Threat Model](README.md#threat-model), it is a
 software convenience layer, not a security or containment boundary: writes
-that take another route (`os.open`, `Path.open`, `io.open`, renames,
-C-extension writes, subprocesses), LLM-provider logs, network
+that take another route (`os.open`, `io.FileIO`, `tempfile`, renames,
+C-extension writes, subprocesses and the others in
+[README.md's Limitations](README.md#limitations)), LLM-provider logs, network
 telemetry, and OS-level forensics are out of scope by design.
 
 ## Reporting a Vulnerability
