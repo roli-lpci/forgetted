@@ -6,6 +6,7 @@ cleaner edge cases, and session orchestrator edge cases.
 All file operations use /tmp/incognito-test/scratch as scratch space.
 """
 
+import io
 import os
 import shutil
 import subprocess
@@ -73,6 +74,20 @@ class TestWriteBypass:
             os.close(fd)
         assert target.exists(), "os.open should bypass (known limitation)"
         target.unlink()
+
+    def test_path_open_bypasses_guard(self):
+        """Path.open() does not go through builtins.open — known bypass."""
+        target = SCRATCH_ROOT / "memory" / "path-open.md"
+        with ForgetGuard(str(SCRATCH_ROOT)), target.open("w") as f:
+            f.write("Path.open bypass")
+        assert target.exists(), "Path.open should bypass (known limitation)"
+
+    def test_io_open_bypasses_guard(self):
+        """io.open is a separate reference to the real open — known bypass."""
+        target = SCRATCH_ROOT / "memory" / "io-open.md"
+        with ForgetGuard(str(SCRATCH_ROOT)), io.open(target, "w") as f:  # noqa: UP020
+            f.write("io.open bypass")
+        assert target.exists(), "io.open should bypass (known limitation)"
 
     def test_subprocess_bypasses_guard(self):
         """Shell commands bypass Python entirely."""

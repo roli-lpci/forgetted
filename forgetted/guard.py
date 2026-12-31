@@ -3,7 +3,8 @@ forgetted.guard — Write-blocking interceptor for forgetted mode.
 
 Patches ``builtins.open`` and ``pathlib.Path.write_text/write_bytes`` while
 active so writes to protected workspace paths silently vanish. Reads are never
-blocked. Direct ``os.open`` calls remain outside this guard's coverage.
+blocked. ``os.open``, ``Path.open`` and ``io.open`` remain outside this guard's
+coverage.
 
 This is the core primitive: "this session can read from memory but cannot
 write to it." A fork without consequence — the branch exists in context

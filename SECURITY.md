@@ -2,19 +2,19 @@
 
 ## Scope
 
-forgetted intercepts writes made through `builtins.open` to protected
-workspace paths, and (with the `Mem0Adapter` registered) `mem0`
+forgetted intercepts writes made through `builtins.open`, `Path.write_text` and
+`Path.write_bytes` to protected workspace paths, and (with the `Mem0Adapter` registered) `mem0`
 `add`/`update` calls, for the duration of a `ForgetSession` window. As
 documented in [README.md's Threat Model](README.md#threat-model), it is a
 software convenience layer, not a security or containment boundary: writes
-that bypass `builtins.open` (`Path.write_text`, `Path.write_bytes`,
-`os.open`, C-extension writes, subprocesses), LLM-provider logs, network
+that take another route (`os.open`, `Path.open`, `io.open`, renames,
+C-extension writes, subprocesses), LLM-provider logs, network
 telemetry, and OS-level forensics are out of scope by design.
 
 ## Reporting a Vulnerability
 
 If you find a way to leak a protected write within the scope above — for
-example, a bypass of the `builtins.open` guard, an adapter that fails to
+example, a protected write through one of those three functions that persists, an adapter that fails to
 restore its prior state on exit, or a cleanup step that misses a file it
 should delete — please report it responsibly.
 

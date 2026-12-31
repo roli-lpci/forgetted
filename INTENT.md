@@ -5,7 +5,7 @@ A selective memory governance primitive for AI agents. Intercepts an agent's per
 ## Accepts
 
 - opens and closes a forgetted window via `ForgetSession` context manager or explicit `start()` / `stop()` calls
-- blocks file writes to `memory/`, `DELIVERABLES.md`, and `*.jsonl` paths inside the workspace by monkey-patching `builtins.open`
+- blocks file writes to `memory/`, `DELIVERABLES.md`, and `*.jsonl` paths inside the workspace by monkey-patching `builtins.open`, `Path.write_text` and `Path.write_bytes`
 - returns a no-op `StringIO` or `BytesIO` handle for blocked write attempts — agent code does not crash
 - never blocks reads — the agent retains full read access to existing memory during the window
 - saves a resumption checkpoint to `memory/forgetted-checkpoint.md` before going dark when `checkpoint_summary` is provided
@@ -24,7 +24,7 @@ A selective memory governance primitive for AI agents. Intercepts an agent's per
 - intercept writes outside the declared workspace path
 - block network calls, API calls, or external agent tool use
 - guarantee erasure of data already written before the window opened
-- protect against writes that bypass `builtins.open` (e.g., C extensions, subprocess)
+- protect against writes that go through none of those functions (e.g., `os.open`, `Path.open`, `io.open`, C extensions, subprocess)
 - delete memories that existed before the forgetted window started
 - function as a security boundary — it is a software convenience layer, not a containment primitive
 - support concurrent forgetted sessions from multiple threads on the same workspace

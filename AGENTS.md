@@ -7,7 +7,7 @@ Stack: Python 3.9+, zero required dependencies.
 ## Commands
 ```bash
 pip install -e ".[dev]"          # Install with dev deps
-python -m pytest tests/ -v       # Run tests (116 tests: 113 pass, 3 xfail)
+python -m pytest tests/ -v       # Run tests (118 tests: 116 pass, 1 skipped, 1 xfail)
 ```
 
 ## Project Structure
@@ -15,7 +15,7 @@ python -m pytest tests/ -v       # Run tests (116 tests: 113 pass, 3 xfail)
 forgetted/
   __init__.py      — Package exports, version
   trigger.py       — Detect forgetted activation in user messages
-  guard.py         — ForgetGuard (builtins.open monkey-patch)
+  guard.py         — ForgetGuard (patches builtins.open, Path.write_text and Path.write_bytes)
   checkpoint.py    — Save/load resumption files
   cleaner.py       — Find and delete session logs
   session.py       — ForgetSession orchestrator
@@ -27,7 +27,7 @@ forgetted/
 ```
 
 ## Testing
-- 116 tests (113 pass, 3 xfail) — the xfail cases document known bypass paths (Path.write_text/write_bytes, out-of-order stop of overlapping sessions)
+- 118 tests (116 pass, 1 skipped without `hindsight-client`, 1 xfail) — the xfail documents the out-of-order stop of overlapping sessions; tests named `*_bypasses_guard` pin writes that still persist
 - Run full suite before any PR that touches core logic
 
 ## Boundaries

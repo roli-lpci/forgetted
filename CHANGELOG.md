@@ -1,8 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.1] - 2026-12-31
 ### Fixed
-- `HindsightAdapter` now enters and exits the released client's task-local `suspend_retains()` context manager instead of expecting a `retain_suspended` boolean (#34).
+- `Path.write_text` and `Path.write_bytes` to protected paths no longer persist during a session (#42). In 0.3.0 these writes reached the disk.
+- `HindsightAdapter` now enters and exits the released client's task-local `suspend_retains()` context manager instead of expecting a `retain_suspended` boolean (#34). In 0.3.0 the adapter raised `AttributeError` with the released `hindsight-client`. It needs `hindsight-client` 0.10.1 or newer.
+### Still not covered
+- `os.open` is still not intercepted: a write through it to a protected path is kept.
+- `Path.open` and `io.open` are not intercepted either. Use the builtin `open`, `Path.write_text` or `Path.write_bytes` for writes that must not persist. README "Limitations" names more routes that are not covered.
+### Changed
+- Tests pin the `Path.open` and `io.open` gaps, and README, SECURITY, INTENT and llms.txt name them.
 
 ## [0.3.0] - 2026-09-11
 ### Added

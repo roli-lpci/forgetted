@@ -12,7 +12,7 @@ reads working normally. The agent has full context but can't write new context.
 forgetted/
 ├── __init__.py          # Package exports, version
 ├── trigger.py           # Detect forgetted activation in user messages
-├── guard.py             # ForgetGuard — builtins.open monkey-patch
+├── guard.py             # ForgetGuard — patches builtins.open, Path.write_text, Path.write_bytes
 ├── checkpoint.py        # Save/load resumption files
 ├── cleaner.py           # Find and delete session logs
 ├── session.py           # ForgetSession — orchestrator (main entry point)
@@ -25,7 +25,7 @@ forgetted/
 
 ## Key design decisions
 
-1. **builtins.open patch** is the safety net — catches writes from any layer
+1. **The `open` / `Path.write_text` / `Path.write_bytes` patch** is the safety net under the other adapters
 2. **Adapter pattern** for extensibility — each persistence layer registers separately
 3. **No-op returns** instead of raising — agent code doesn't crash, writes silently vanish
 4. **ForgetSession.stop() ordering**: enable first → cleanup → delete log (so cleanup code can write)
@@ -38,7 +38,7 @@ pip install -e ".[dev]"
 pytest tests/ -v
 ```
 
-116 tests (113 pass, 3 xfail). Test files:
+118 tests (116 pass, 1 skipped without `hindsight-client`, 1 xfail). Test files:
 - `test_forgetted.py` — core module tests (triggers, guard, checkpoint, cleaner)
 - `test_session.py` — ForgetSession orchestrator tests
 - `test_adapters.py` — FileWriteAdapter, Mem0Adapter, HindsightAdapter and CrewAIAdapter tests (fake objects, no framework installed)
@@ -46,7 +46,7 @@ pytest tests/ -v
 
 ## Known limitations (documented in `test_adversarial.py`)
 
-- `Path.write_text()` / `Path.write_bytes()` bypass builtins.open (uses os.open internally) — xfail
+- `Path.open()` / `io.open()` bypass the guard — asserted as a bypass
 - `os.open()` + `os.write()` bypass (low-level file descriptors) — asserted as a bypass
 - `subprocess` / shell commands bypass (outside Python) — asserted as a bypass
 - `rename()` into protected paths bypass (filesystem operation) — asserted as a bypass

@@ -27,7 +27,8 @@ from forgetted import ForgetSession
 
 with ForgetSession("/path/to/workspace"):
     agent.chat("this conversation never happened")
-# ↑ Writes through `builtins.open` to protected workspace paths do not persist.
+# ↑ Writes through `open()`, `Path.write_text` and `Path.write_bytes` to protected
+#    workspace paths do not persist. `os.open`, `Path.open` and `io.open` still do.
 #    Add an adapter for mem0 or another persistence layer; reads still work.
 ```
 
@@ -143,8 +144,8 @@ if is_forget_trigger(user_message):  # "/forget", "off the record", etc.
 
 | Layer | How | Status |
 |---|---|---|
-| Memory files (`memory/*.md`) | `builtins.open` patch | ✅ Blocked |
-| Deliverables / audit logs | `builtins.open` patch | ✅ Blocked |
+| Memory files (`memory/*.md`) | `open` / `Path.write_text` / `Path.write_bytes` patch | ✅ Blocked |
+| Deliverables / audit logs | `open` / `Path.write_text` / `Path.write_bytes` patch | ✅ Blocked |
 | Session logs (`*.jsonl`) | Blocked + deleted on exit | ✅ Blocked |
 | mem0 / semantic memory | Method patch on `add`/`update` | ✅ Blocked |
 | Hindsight | Task-local `suspend_retains()` context manager | ✅ Available in `hindsight-client` 0.10.1+ |
@@ -155,7 +156,7 @@ if is_forget_trigger(user_message):  # "/forget", "off the record", etc.
 
 **forgetted** uses a layered defense:
 
-1. **`FileWriteAdapter`** (always on) — patches `builtins.open` to intercept writes to protected paths. Returns no-op file handles instead of raising — agent code doesn't crash, writes just vanish.
+1. **`FileWriteAdapter`** (always on) — patches `builtins.open`, `Path.write_text` and `Path.write_bytes` to intercept writes to protected paths. Returns no-op file handles instead of raising — agent code doesn't crash, writes just vanish.
 
 2. **`Mem0Adapter`** (opt-in) — patches `memory.add()` and `memory.update()` during the window. Post-window cleanup deletes any memories that leaked through.
 
@@ -234,28 +235,28 @@ Like git: you branch, but you never merge back. The conversation exists in conte
 
 ## Tested
 
-116 tests (114 pass, 1 skipped, 1 xfail) including an adversarial suite:
+118 tests (116 pass, 1 skipped, 1 xfail) including an adversarial suite:
 - ✅ Write blocking via `builtins.open` (modes `w`/`a`/`x`/`wb`/`r+`, symlinks resolved, binary)
 - ✅ Trigger detection (no false positive on "I'm so forgetful today", etc.)
 - ✅ Adapter error isolation (one failing adapter doesn't break others)
 - ✅ Exception safety (cleanup runs even if the conversation crashes)
 - ✅ Idempotency (double-start, stop-before-start, double-stop all safe)
 
-`Path.write_text`/`write_bytes` to protected paths are blocked. Known bypasses (writes that go through neither `builtins.open` nor those pathlib helpers, such as `os.open`) are pinned by [adversarial tests](tests/test_adversarial.py) rather than hidden. See [Limitations](#limitations) below.
+`Path.write_text`/`write_bytes` to protected paths are blocked. Known bypasses (writes that go through neither `builtins.open` nor those pathlib helpers, such as `os.open`, `Path.open` and `io.open`) are pinned by [adversarial tests](tests/test_adversarial.py) rather than hidden. See [Limitations](#limitations) below.
 
 ## Threat Model
 
-**What forgetted blocks:** Writes that go through `builtins.open` to protected workspace paths (`memory/`, `DELIVERABLES.md`, `*.jsonl`), plus mem0 `add`/`update` when the Mem0Adapter is registered.
+**What forgetted blocks:** Writes that go through `builtins.open`, `Path.write_text` or `Path.write_bytes` to protected workspace paths (`memory/`, `DELIVERABLES.md`, `*.jsonl`), plus mem0 `add`/`update` when the Mem0Adapter is registered.
 
-**What forgetted does NOT block:** LLM API provider logs, network telemetry, OS-level forensics, and writes that bypass `builtins.open` (see [Limitations](#limitations)). It is a convenience layer for agent-controlled persistence, not a security or containment boundary.
+**What forgetted does NOT block:** LLM API provider logs, network telemetry, OS-level forensics, and writes that take another route to the disk (see [Limitations](#limitations)). It is a convenience layer for agent-controlled persistence, not a security or containment boundary.
 
-**What you can rely on, within that scope:** writes routed through `builtins.open` to protected paths are intercepted and return no-op handles, so a normal read of the agent's memory and logs afterward does not surface what happened inside the window. This is enforcement by effect (no-op handles + post-window cleanup), not a prompt instruction.
+**What you can rely on, within that scope:** writes routed through those three functions to protected paths are intercepted and return no-op handles, so a normal read of the agent's memory and logs afterward does not surface what happened inside the window. This is enforcement by effect (no-op handles + post-window cleanup), not a prompt instruction.
 
 ## Limitations
 
 forgetted is a software convenience layer, not a security boundary. Grounded in the code and the [xfail test suite](tests/test_adversarial.py), it does **not**:
 
-- **Catch writes that bypass `builtins.open`.** `os.open`, C-extension writes, and subprocesses write directly and are not intercepted (`os.open` is pinned as a known bypass in the adversarial tests; `Path.write_text`/`write_bytes` to protected paths are blocked).
+- **Catch writes that go through neither `builtins.open` nor `Path.write_text`/`write_bytes`.** Among others, `os.open`, `Path.open`, `io.open`, `io.FileIO`, renames into a protected path, C-extension writes, and subprocesses are not intercepted, and what they write is kept. The adversarial tests pin `os.open`, `Path.open`, `io.open`, renames and subprocesses as known bypasses.
 - **Erase data written before the window opened.** It governs writes during the window only; pre-existing memory is untouched.
 - **Block reads.** By design — the agent keeps full read context.
 - **Intercept writes outside the declared workspace path.**
