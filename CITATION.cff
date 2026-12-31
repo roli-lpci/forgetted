@@ -1,12 +1,13 @@
 cff-version: 1.2.0
-version: "0.3.0"
+version: "0.3.1"
 message: "If you use this software, please cite it as below."
 title: "forgetted: mid-conversation incognito mode for AI agents"
 abstract: >-
   forgetted is an AI reliability tool that gives AI agents selective memory
-  governance: inside a context-managed window the agent keeps full read context
-  but writes to memory files, session logs, deliverables, and vector stores
-  silently vanish and are cleaned up on exit. It treats non-persistence as a
+  governance: inside a context-managed window, ordinary Python writes to memory
+  files, session logs and deliverables are dropped while read-only access still
+  works, and adapters cover some memory stores. Other write routes still persist
+  and are listed in the README. It treats non-persistence as a
   memory-governance primitive enforced in software, not as a prompt instruction.
 type: software
 authors:

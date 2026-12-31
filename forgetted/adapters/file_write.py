@@ -1,7 +1,7 @@
 """
 forgetted.adapters.file_write — File write blocking adapter.
 
-Wraps the existing ForgetGuard (builtins.open monkey-patch) as a
+Wraps the existing ForgetGuard (open/io.open/Path.open monkey-patch) as a
 PersistenceAdapter. This is the safety-net layer — it catches writes
 that slip past higher-level adapters.
 """

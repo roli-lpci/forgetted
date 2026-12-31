@@ -2,9 +2,9 @@
 forgetted.cleaner — Session log finder and deleter.
 
 After exiting forgetted mode, the session log covering the forgetted window
-must be removed so no trace of the private conversation persists on disk.
+can be moved out of the way. Its content is not erased.
 
-Deletion is recoverable by default: uses ``send2trash`` if available,
+Deletion is always recoverable: uses ``send2trash`` if available,
 otherwise renames the file with a ``.deleted`` suffix (can be manually
 restored or purged later).
 """
@@ -12,6 +12,8 @@ restored or purged later).
 import logging
 from pathlib import Path
 from typing import Optional
+
+from .guard import forget_dropped_write
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +67,10 @@ def delete_session_log(session_log: Path) -> bool:
     if not session_log.exists():
         logger.warning("🫥 Session log not found: %s", session_log)
         return False
+
+    # Another session may still be active and may have dropped writes to this log.
+    # Moving the old log away is the point here, so do not let its guard refuse.
+    forget_dropped_write(session_log)
 
     # Try send2trash first — moves to OS trash (recoverable).
     try:

@@ -1,10 +1,12 @@
 """Tests for ForgetSession orchestrator."""
 
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
 
+from forgetted import guard as guard_module
 from forgetted.adapters.base import PersistenceAdapter
 from forgetted.session import ForgetSession
 
@@ -18,6 +20,8 @@ def clean_scratch():
     SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
     (SCRATCH_ROOT / "memory").mkdir()
     yield
+    for guard in tuple(guard_module._active_guards):
+        guard.stop()  # a failed test must not leave a session behind
 
 
 class MockAdapter(PersistenceAdapter):
@@ -264,4 +268,113 @@ class TestForgetSessionCheckpoint:
 
         checkpoint = SCRATCH_ROOT / "memory" / "forgetted-checkpoint.md"
         assert not checkpoint.exists()
+        session.stop()
+
+
+class _Callbacks(PersistenceAdapter):
+    """Adapter that runs the given functions when the session stops."""
+
+    name = "callbacks"
+    is_active = False
+
+    def __init__(self, on_enable=lambda: None, on_cleanup=lambda: None):
+        self.enable = on_enable
+        self.cleanup = on_cleanup
+
+    def disable(self):
+        pass
+
+    def enable(self):
+        pass
+
+    def cleanup(self):
+        pass
+
+
+def _in_thread(call):
+    """Run *call* in another thread; return whether it finished within two seconds."""
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    thread.join(2)
+    return not thread.is_alive()
+
+
+class TestStopping:
+    @pytest.mark.parametrize("end", ["stop", "with"])
+    def test_not_active_once_writes_get_through(self, end):
+        target = SCRATCH_ROOT / "memory" / "stopping.md"
+        seen = []
+
+        def look():
+            target.write_text("saved")
+            seen.append((session.is_active, target.exists()))
+            target.unlink()
+
+        session = ForgetSession(
+            str(SCRATCH_ROOT), adapters=[_Callbacks(lambda: _in_thread(look), lambda: _in_thread(look))]
+        )
+        if end == "stop":
+            session.start()
+            session.stop()
+        else:
+            with session:
+                pass
+        assert seen == [(False, True), (False, True)]
+
+    @pytest.mark.parametrize("end", ["stop", "with"])
+    def test_cleanup_may_wait_for_another_thread_that_calls_stop(self, end):
+        finished = []
+        session = ForgetSession(
+            str(SCRATCH_ROOT), adapters=[_Callbacks(on_cleanup=lambda: finished.append(_in_thread(session.stop)))]
+        )
+        if end == "stop":
+            session.start()
+            session.stop()
+        else:
+            with session:
+                pass
+        assert finished == [True]
+
+    def test_start_during_stop_waits_and_is_protected(self):
+        """A session restarted by another thread must not lose its protection to the old stop."""
+        target = SCRATCH_ROOT / "memory" / "restarted.md"
+        started = threading.Event()
+        early = []
+
+        def restart():
+            session.start()
+            started.set()
+
+        thread = threading.Thread(target=restart, daemon=True)
+
+        def on_enable():
+            if not thread.ident:
+                thread.start()
+                early.append(started.wait(0.3))
+
+        session = ForgetSession(str(SCRATCH_ROOT), adapters=[_Callbacks(on_enable)])
+        session.start()
+        session.stop()
+        assert started.wait(5)
+        assert early == [False]
+        assert session.is_active
+        target.write_text("secret")
+        session.stop()
+        assert not target.exists()
+
+    def test_start_and_add_adapter_from_cleanup_are_refused(self):
+        errors = []
+
+        def on_cleanup():
+            for call in (session.start, lambda: session.add_adapter(_Callbacks())):
+                with pytest.raises(RuntimeError) as caught:
+                    call()
+                errors.append(caught.value)
+
+        session = ForgetSession(str(SCRATCH_ROOT), adapters=[_Callbacks(on_cleanup=on_cleanup)])
+        session.start()
+        session.stop()
+        assert len(errors) == 2
+        session.start()
+        assert session.is_active
         session.stop()

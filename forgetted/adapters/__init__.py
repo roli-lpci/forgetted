@@ -2,9 +2,9 @@
 forgetted.adapters — Persistence layer adapters.
 
 Built-in adapters:
-    - FileWriteAdapter: blocks file writes via builtins.open patch
+    - FileWriteAdapter: blocks file writes via open()/io.open()/Path.open() patches
     - CrewAIAdapter: flips CrewAI memory ``read_only`` for the window
-    - HindsightAdapter: flips Hindsight client ``retain_suspended`` for the window
+    - HindsightAdapter: enters Hindsight's ``suspend_retains()`` for the window
     - Mem0Adapter: blocks mem0 add/update (requires mem0ai)
 
 Custom adapters: subclass ``PersistenceAdapter`` from ``forgetted.adapters.base``.
