@@ -110,7 +110,7 @@ def _guarded_move(original):
         if any(guard._was_dropped(src, kwargs.get("src_dir_fd")) for guard in tuple(_active_guards)):
             raise DroppedWriteError(
                 f"cannot move {os.fspath(src)!r}: a write to it was dropped in this forgetted session, "
-                "so it still has its old content. No file was changed."
+                "so it does not hold the new content. No file was changed."
             )
         return original(src, *args, **kwargs)
 
@@ -131,11 +131,18 @@ _ENTRY_POINTS = (
 )
 
 
+def _names(path) -> set[str]:
+    """Return the real path of *path* and, if it is a link, the path of the link itself."""
+    path = os.fsdecode(path)
+    parent, name = os.path.split(path)
+    return {os.path.realpath(path), os.path.join(os.path.realpath(parent), name)}
+
+
 def forget_dropped_write(path) -> None:
     """Let *path* be moved again. Used by the log cleanup, which moves the old log on purpose."""
-    real = os.path.realpath(path)
     for guard in tuple(_active_guards):
-        guard._dropped.pop(real, None)
+        for name in _names(path):
+            guard._dropped.pop(name, None)
 
 
 class ForgetGuard:
@@ -170,7 +177,7 @@ class ForgetGuard:
         self._blocked_count = 0
         self._entries = 0  # how many ``with`` blocks are using this object
         self._entry_lock = threading.RLock()
-        self._dropped = {}  # real path -> (device, inode) of files whose write was dropped
+        self._dropped = {}  # path -> (device, inode) of files and links whose write was dropped
 
     # -- public API ---------------------------------------------------------
 
@@ -195,11 +202,11 @@ class ForgetGuard:
         with _lock:
             if not self.active:
                 return
+            self.active = False  # first, so it is never True while writes get through
             _active_guards.remove(self)
             if not _active_guards:
                 while _originals:
                     setattr(*_originals.pop())
-            self.active = False
         logger.info("🫥 Forgetted guard stopped — %d write(s) blocked", self._blocked_count)
 
     @property
@@ -270,31 +277,36 @@ class ForgetGuard:
         return True
 
     def _remember_dropped(self, file) -> None:
-        """Note an existing file whose write was dropped: its content is now out of date."""
-        path = os.path.realpath(os.fsdecode(file))
-        try:
-            found = os.stat(path)
-        except OSError:
-            return  # No file, so there is nothing old to move.
-        self._dropped[path] = (found.st_dev, found.st_ino)
+        """Note an existing file whose write was dropped: its content is now out of date.
+
+        A link is noted as well as its target, because the target may not exist.
+        """
+        for path in _names(file):
+            try:
+                found = os.lstat(path)
+            except OSError:
+                continue  # No file, so there is nothing old to move.
+            self._dropped[path] = (found.st_dev, found.st_ino)
 
     def _was_dropped(self, src, dir_fd) -> bool:
-        """Return True if *src* is still the old file of a dropped write."""
+        """Return True if *src* is still the old file, or a link, of a dropped write."""
         if not self._dropped:
             return False
-        try:
-            found = os.stat(src, dir_fd=dir_fd)
-        except (OSError, TypeError, ValueError):
-            return False  # The original function reports the error.
-        identity = (found.st_dev, found.st_ino)
+        identities = set()
+        for follow in (False, True):
+            try:
+                found = os.stat(src, dir_fd=dir_fd, follow_symlinks=follow)
+            except (OSError, TypeError, ValueError):
+                break  # No such file, or a link to nothing.
+            identities.add((found.st_dev, found.st_ino))
         for path, dropped in self._dropped.copy().items():
-            if dropped != identity:
+            if dropped not in identities:
                 continue
             # A deleted file's inode can be reused, so check the path as well.
             try:
-                current = os.stat(path)
+                current = os.lstat(path)
             except OSError:
                 continue
-            if (current.st_dev, current.st_ino) == identity:
+            if (current.st_dev, current.st_ino) == dropped:
                 return True
         return False

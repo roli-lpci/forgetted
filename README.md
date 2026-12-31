@@ -93,7 +93,7 @@ session = ForgetSession(
 )
 session.start(checkpoint_summary="Discussing API design")
 # ... mem0 add() and update() on this instance do nothing; so do covered file writes ...
-session.stop()  # restores add() and update(), then deletes mem0 memories created meanwhile
+session.stop()  # restores add() and update()
 ```
 
 ### With framework-native read-only switches
@@ -164,7 +164,7 @@ if is_forget_trigger(user_message):  # "/forget", "off the record", etc.
 
 1. **`FileWriteAdapter`** (always on) — patches `builtins.open`, `io.open` and `Path.open` to intercept writes to protected paths. Returns no-op file handles, so the write itself does not raise. Code that then needs a real file can raise: see [Limitations](#limitations). It also refuses to move a file whose write was dropped.
 
-2. **`Mem0Adapter`** (opt-in) — patches `memory.add()` and `memory.update()` during the window. Post-window cleanup deletes the memories mem0 lists as created during the window.
+2. **`Mem0Adapter`** (opt-in) — patches `memory.add()` and `memory.update()` during the window. With mem0 1.x, cleanup afterwards also deletes the memories mem0 lists as created during the window. mem0 2.x refuses that query, so nothing is deleted there.
 
 3. **`HindsightAdapter`** / **`CrewAIAdapter`** (opt-in) — enter the client's task-local `suspend_retains()` scope or set CrewAI's `read_only` flag for the window, then exit the scope or restore the flag. No patching or cleanup sweep is needed.
 
@@ -284,8 +284,10 @@ forgetted is a software convenience layer, not a security boundary. Grounded in 
 - **Keep every program from raising.** A blocked write creates no file, so code that then needs that file fails:
   - `f.fileno()`, which `os.fsync` needs, raises `io.UnsupportedOperation`, and `f.name` raises `AttributeError`.
   - `shutil.copy` into `memory/` raises `FileNotFoundError`.
-  - Writing a temporary file in `memory/` and then moving it raises `FileNotFoundError`. If an older file with that name exists, the move raises `forgetted.DroppedWriteError` and both files stay as they are. This holds for `os.replace`, `os.rename`, `Path.replace`, `Path.rename`, `Path.move` and `shutil.move`. It ends with the session, and it does not check files inside a folder that is moved.
+  - Writing a temporary file in `memory/` and then moving it raises `FileNotFoundError`. If an older file with that name exists, or a link with that name, the move raises `forgetted.DroppedWriteError` and both files stay as they are. This holds for `os.replace`, `os.rename`, `Path.replace`, `Path.rename`, `Path.move` and `shutil.move`. It ends with the session, and it does not check files inside a folder that is moved.
+  - The check does not see a move function imported before the session, for example by `from os import replace`, or a file whose parent folder was renamed after the dropped write. In those cases the old file can still replace good data.
   - If your code deletes the old file before it moves the new one, the old file is lost. Save such files outside the session.
+- **Make a second `stop()` wait.** `is_active` is false as soon as a session starts to stop. If another thread calls `stop()` meanwhile, that call returns at once, possibly before writes are restored and cleanup is finished. A `start()` from another thread waits. An adapter's `enable()` or `cleanup()` must not start its own session: that raises `RuntimeError`.
 - **Untangle mem0 sessions that overlap.** Two sessions with a `Mem0Adapter` on the same memory must stop in reverse order. Otherwise mem0 writes come back too early, and stay blocked after the last session. Do not share one adapter object between two sessions.
 - **Defend against an adversary inspecting LLM-provider logs, network traffic, or raw disk forensics.**
 

@@ -8,16 +8,17 @@ A selective memory governance primitive for AI agents. During a bounded session 
 - blocks file writes to `memory/`, `DELIVERABLES.md`, and `*.jsonl` paths inside the workspace by monkey-patching `builtins.open`, `io.open` and `Path.open`
 - returns a no-op `StringIO` or `BytesIO` handle for blocked write attempts; code that then needs a real file (`fileno()`, `name`, a move) can raise
 - never blocks read-only access to existing memory; update modes such as `r+` and `a+` are blocked and read as empty
-- raises `DroppedWriteError` when code moves a file whose write was dropped in the session, and leaves both files as they are
+- raises `DroppedWriteError` when code moves a file or link whose write was dropped in the session, and leaves both files as they are; README.md names the moves it does not see
 - saves a resumption checkpoint to `memory/forgetted-checkpoint.md` before going dark when `checkpoint_summary` is provided
 - consumes the checkpoint on the next `load_checkpoint()` call and deletes it immediately after reading (single-use)
 - blocks mem0 `add` and `update` calls during the window via `Mem0Adapter`
-- runs a post-window cleanup sweep on each adapter to delete memories that leaked in during the session
+- runs a post-window cleanup sweep on each adapter. With mem0 1.x, cleanup afterwards also deletes the memories mem0 lists as created during the window. mem0 2.x refuses that query, so nothing is deleted there.
 - moves the session log to the trash, or renames it to `.jsonl.deleted`, after the window if `session_id` and `agents_dir` are provided
 - supports additional custom adapters implementing the `PersistenceAdapter` base class
 - raises `RuntimeError` if an adapter is added after `start()` has been called
 - activates forgetted mode from natural-language trigger phrases (`/forget`, `off the record`, `don't remember this`, etc.) via `is_forget_trigger()`
 - lets sessions start and stop in several threads, and ends a session entered twice at its last exit
+- reports `is_active` as false before writes are restored; a second `stop()` meanwhile returns at once
 - re-enables all adapters before running cleanup so cleanup code can write freely
 - continues across all adapters if one adapter raises during disable, enable, or cleanup
 

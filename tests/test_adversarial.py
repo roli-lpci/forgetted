@@ -639,6 +639,28 @@ class TestMoveAfterDroppedWrite:
         assert target.read_text() == "good"
         assert link.is_symlink()
 
+    @move_ways
+    def test_link_to_a_missing_file_does_not_replace_good_data(self, files, way):
+        temporary, target = files
+        temporary.unlink()
+        temporary.symlink_to(SCRATCH_ROOT / "memory" / "missing.md")
+        with ForgetSession(str(SCRATCH_ROOT)):
+            temporary.write_text("new")
+            with pytest.raises(DroppedWriteError):
+                _call(way, temporary, target)
+        assert not target.is_symlink()
+        assert target.read_text() == "good"
+        assert temporary.is_symlink()
+
+    @move_ways
+    def test_link_without_a_dropped_write_still_moves(self, files, way):
+        temporary, target = files
+        temporary.unlink()
+        temporary.symlink_to(SCRATCH_ROOT / "memory" / "missing.md")
+        with ForgetSession(str(SCRATCH_ROOT)):
+            _call(way, temporary, target)
+        assert target.is_symlink()
+
     def test_file_replaced_after_the_dropped_write_can_move(self, files):
         """The path now holds another, complete file, so nothing old is moved."""
         temporary, target = files
